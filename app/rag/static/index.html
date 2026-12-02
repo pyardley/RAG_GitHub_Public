@@ -445,6 +445,14 @@
     .hline-enter { animation: h-enter 0.48s ease both; }
     .hline-arrive { animation: h-arrive 0.45s ease both; }
     .hline-leave { overflow: hidden; animation: h-leave 0.42s ease forwards; }
+    .api-list { display: flex; flex-direction: column; gap: 0.75rem; }
+    .api-card { border: 1px solid var(--line); border-radius: 8px; padding: 0.75rem 0.9rem; }
+    .api-head { margin: 0; font-weight: 650; }
+    .api-verb { display: inline-block; min-width: 4.2rem; color: var(--accent); letter-spacing: 0.04em; }
+    .api-meta, .api-label { margin: 0.3rem 0 0; color: var(--muted); font-size: 0.85rem; }
+    .api-fields { margin: 0.2rem 0 0.15rem 1.1rem; padding: 0; }
+    .api-links { display: flex; gap: 0.9rem; margin: 0.4rem 0 0; }
+    .api-links a { color: var(--accent); text-underline-offset: 0.18em; }
     .history-empty { margin: 0; padding: 1rem 0.9rem 1.1rem; color: #c5d0c8; }
     @keyframes h-arrive { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
     @keyframes h-enter { from { opacity: 0; transform: translateY(-0.35rem); } to { opacity: 1; transform: none; } }
@@ -518,6 +526,8 @@
       <button type="button" role="tab" id="tab-testing" aria-controls="ask" data-mode="testing" aria-selected="false" tabindex="-1">Testing</button>
       <button type="button" role="tab" id="tab-history" aria-controls="ask" data-mode="history" aria-selected="false" tabindex="-1">History</button>
       <button type="button" role="tab" id="tab-erd" aria-controls="ask" data-mode="erd" aria-selected="false" tabindex="-1">ERD</button>
+      <button type="button" role="tab" id="tab-supported" aria-controls="ask" data-mode="supported" aria-selected="false" tabindex="-1">APIs supported</button>
+      <button type="button" role="tab" id="tab-used" aria-controls="ask" data-mode="used" aria-selected="false" tabindex="-1">APIs used</button>
     </nav>
 
     <form class="ask" id="ask" role="tabpanel" aria-labelledby="tab-query">
@@ -611,9 +621,25 @@
         answer: false,
         k: false,
         hint: "Leave this blank to draw every application table. A name such as Application or online_applications draws that table and the tables it joins. A box opens the model on the indexed commit, or db/schema.rb when the table has no model. Framework tables such as active_storage are left out. A star on a line is many and a 1 is one. A dashed line is polymorphic or goes through another table."
+      },
+      supported: {
+        label: "API name",
+        placeholder: "submissions",
+        button: "Show",
+        answer: false,
+        k: false,
+        hint: "Leave this blank to list the APIs this application supports. A name such as submissions or /api/submissions shows that request and the payload. HTML form steps are left out."
+      },
+      used: {
+        label: "API name",
+        placeholder: "benefit_checks",
+        button: "Show",
+        answer: false,
+        k: false,
+        hint: "Leave this blank to list the APIs this application calls. A name such as benefit_checks or fees/lookup shows the request and the payload."
       }
     };
-    const prompts = { query: "", impact: "", search: "", flow: "", features: "", testing: "", history: "", erd: "" };
+    const prompts = { query: "", impact: "", search: "", flow: "", features: "", testing: "", history: "", erd: "", supported: "", used: "" };
     const queryHint = document.querySelector("#prompt-hint").textContent;
     let mode = "query";
     let historyStop = () => {};
@@ -1077,7 +1103,7 @@
       document.querySelector("#flow-open-row").hidden = next !== "flow";
       if (next === "flow") restoreFlowLinks();
       const hint = document.querySelector("#prompt-hint");
-      hint.hidden = next !== "query" && next !== "flow" && next !== "features" && next !== "testing" && next !== "history" && next !== "erd";
+      hint.hidden = next !== "query" && next !== "flow" && next !== "features" && next !== "testing" && next !== "history" && next !== "erd" && next !== "supported" && next !== "used";
       hint.textContent = next === "query" ? queryHint : spec.hint;
       document.querySelector("#answer-wrap").hidden = !spec.answer;
       document.querySelectorAll(".modes button").forEach((button) => {
@@ -1485,7 +1511,7 @@
       go.disabled = true;
       if (requested === "history") stopHistory();
       panel.replaceChildren();
-      if ((requested === "history" || requested === "erd") && !repoSelect.value) {
+      if ((requested === "history" || requested === "erd" || requested === "supported" || requested === "used") && !repoSelect.value) {
         setTabStatus(requested, "Choose one repository", true);
         go.disabled = false;
         return;
@@ -1497,7 +1523,9 @@
           ? (historyBlock ? "Reading the history of that block…" : "Reading the history of that file…")
           : requested === "erd"
             ? "Reading the model…"
-            : spec.answer && document.querySelector("#answer").checked ? "Searching and writing an answer…" : "Searching the index…");
+            : requested === "supported" || requested === "used"
+              ? "Reading the APIs…"
+              : spec.answer && document.querySelector("#answer").checked ? "Searching and writing an answer…" : "Searching the index…");
       const payload = { repo: repoSelect.value };
       if (requested === "impact") payload.target = asked;
       else if (requested === "history") {
@@ -1506,6 +1534,7 @@
       }
       else if (requested === "flow") payload.start = asked.trim();
       else if (requested === "erd") payload.focus = asked.trim();
+      else if (requested === "supported" || requested === "used") payload.name = asked.trim();
       else if (requested === "features" || requested === "testing") {
         payload.question = asked;
         payload.k = Number(document.querySelector("#k").value);
@@ -1572,6 +1601,10 @@
       }
       if (requested === "erd") {
         output.erdDrawing = renderErd(body);
+        return;
+      }
+      if (requested === "supported" || requested === "used") {
+        renderApis(body);
         return;
       }
       if (body.index) {
@@ -1667,6 +1700,93 @@
     // first paint, so the copy waits for the drawing that is on screen. The
     // layout programs travel inside the file, because opening it does not have
     // the application. Save static chart is the same drawing with no script.
+    function renderApis(body) {
+      if (body.message) {
+        const message = document.createElement("p");
+        message.className = "scope";
+        message.textContent = body.message;
+        output.append(message);
+      }
+      if (body.note) {
+        const note = document.createElement("p");
+        note.className = "scope";
+        note.textContent = body.note;
+        output.append(note);
+      }
+      const list = document.createElement("div");
+      list.className = "api-list";
+      for (const api of body.apis || []) list.append(apiCard(api, body.detail));
+      output.append(list);
+    }
+
+    function apiCard(api, detail) {
+      const card = document.createElement("div");
+      card.className = "api-card";
+      const head = document.createElement("p");
+      head.className = "api-head";
+      const verb = document.createElement("span");
+      verb.className = "api-verb";
+      verb.textContent = api.verb || "";
+      head.append(verb, document.createTextNode(api.path || ""));
+      card.append(head);
+      const meta = [api.name, api.host && api.host !== api.path ? api.host : "", api.auth].filter(Boolean);
+      if (!detail && api.summary) meta.push(api.summary);
+      for (const line of meta) {
+        const row = document.createElement("p");
+        row.className = "api-meta";
+        row.textContent = line;
+        card.append(row);
+      }
+      const links = document.createElement("p");
+      links.className = "api-links";
+      if (api.url) links.append(apiAnchor(api.url, "Open the code"));
+      if (api.route_url) links.append(apiAnchor(api.route_url, "Open the route"));
+      if (links.childNodes.length) card.append(links);
+      if (detail) {
+        card.append(apiFields("Request", api.request));
+        card.append(apiFields("Response", api.response));
+      }
+      return card;
+    }
+
+    function apiAnchor(href, label) {
+      const link = document.createElement("a");
+      link.href = href;
+      link.target = "_blank";
+      link.rel = "noreferrer";
+      link.textContent = label;
+      return link;
+    }
+
+    function apiFields(title, fields) {
+      const block = document.createElement("div");
+      const heading = document.createElement("p");
+      heading.className = "api-label";
+      heading.textContent = title;
+      block.append(heading);
+      if (!fields || !fields.length) {
+        const empty = document.createElement("p");
+        empty.className = "api-meta";
+        empty.textContent = "None recorded.";
+        block.append(empty);
+        return block;
+      }
+      block.append(apiFieldTree(fields));
+      return block;
+    }
+
+    function apiFieldTree(fields) {
+      const list = document.createElement("ul");
+      list.className = "api-fields";
+      for (const field of fields) {
+        const item = document.createElement("li");
+        item.textContent = field.required ? `${field.name} (required)` : field.name;
+        if (field.children && field.children.length) item.append(apiFieldTree(field.children));
+        list.append(item);
+      }
+      return list;
+    }
+
     async function renderErd(body) {
       const panel = output;
       const wrap = document.createElement("div");

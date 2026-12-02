@@ -45,7 +45,8 @@ from rag.chunker import find_blocks
 from rag.history import HistoryError, file_history
 from rag.testing import command_phrases, resolve_feature_paths, retrieve_testing
 from rag.erd import entity_diagram
-from rag.web import Handler, _attach_flow_urls, _progress_view, github_blob_url, public_status, run_erd, run_features, run_flow, run_history, run_impact, run_query, run_sequence, run_testing, start_ingest
+from rag.apis import supported_apis, used_apis
+from rag.web import Handler, _attach_flow_urls, _progress_view, github_blob_url, public_status, run_erd, run_features, run_flow, run_history, run_impact, run_query, run_sequence, run_supported, run_testing, run_used, start_ingest
 from rag.sequence import sequence_diagram
 from unittest.mock import patch
 
@@ -2260,6 +2261,16 @@ class WebTest(unittest.TestCase):
             self.assertIn(">History</button>", page)
             self.assertIn('data-mode="erd"', page)
             self.assertIn(">ERD</button>", page)
+            self.assertIn('data-mode="supported"', page)
+            self.assertIn(">APIs supported</button>", page)
+            self.assertIn('data-mode="used"', page)
+            self.assertIn(">APIs used</button>", page)
+            self.assertIn("function renderApis", page)
+            self.assertIn("Leave this blank to list the APIs this application supports.", page)
+            self.assertIn("Leave this blank to list the APIs this application calls.", page)
+            self.assertIn("Reading the APIs…", page)
+            self.assertIn('placeholder: "submissions"', page)
+            self.assertIn('placeholder: "benefit_checks"', page)
             self.assertIn("function renderErd", page)
             self.assertIn("Reading the model…", page)
             self.assertIn("Leave this blank to draw every application table.", page)
@@ -4761,6 +4772,171 @@ def _write_model_checkout(root: Path) -> None:
     _write(root, "app/models/email_submissions_audit.rb", """
       class EmailSubmissionsAudit < ApplicationRecord
         self.table_name = 'email_submissions_audit'
+      end
+    """)
+
+
+class ApiTest(unittest.TestCase):
+    def test_a_blank_name_lists_supported_apis_and_leaves_html_steps_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_api_checkout(root)
+            listed = supported_apis(root)
+            named = supported_apis(root, "submissions")
+        paths = {item["path"] for item in listed["apis"]}
+        self.assertIn("/api/submissions", paths)
+        self.assertIn("/health", paths)
+        self.assertNotIn("/checklist", paths)
+        self.assertFalse(listed["detail"])
+        self.assertTrue(named["detail"])
+        submissions = named["apis"][0]
+        online = next(field for field in submissions["request"] if field["name"] == "online_application")
+        self.assertTrue(online["required"])
+        self.assertIn("married", {child["name"] for child in online["children"]})
+        locale = next(field for field in submissions["request"] if field["name"] == "locale")
+        self.assertTrue(locale["required"])
+        self.assertIn("result", {field["name"] for field in submissions["response"]})
+        self.assertEqual(submissions["auth"], "HTTP token")
+
+    def test_a_called_api_follows_the_payload_one_step(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_api_checkout(root)
+            listed = used_apis(root)
+            named = used_apis(root, "benefit_checks")
+        paths = {item["path"] for item in listed["apis"]}
+        self.assertIn("/api/benefit_checks", paths)
+        self.assertIn("/oauth2/token/v1", paths)
+        self.assertTrue(any(":postcode" in path for path in paths))
+        self.assertNotIn("/", paths)
+        self.assertFalse(listed["detail"])
+        benefit = named["apis"][0]
+        self.assertTrue(named["detail"])
+        names = {field["name"] for field in benefit["request"]}
+        self.assertIn("ni_number", names)
+        self.assertIn("surname", names)
+        self.assertIn("birth_date", names)
+        token = next(item for item in listed["apis"] if item["path"] == "/oauth2/token/v1")
+        self.assertEqual(token["auth"], "client credentials")
+        self.assertIn("grant_type", {field["name"] for field in token["request"]})
+        court = next(item for item in listed["apis"] if ":postcode" in item["path"])
+        self.assertEqual(court["verb"], "GET")
+
+    def test_an_unknown_name_says_so(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_api_checkout(root)
+            missing = supported_apis(root, "not-an-api")
+        self.assertEqual(missing["apis"], [])
+        self.assertIn("No API named not-an-api.", missing["message"])
+        self.assertFalse(missing["detail"])
+
+    def test_the_page_asks_for_one_repository(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_api_checkout(root)
+            repo = {
+                "id": 1,
+                "name": "hmcts/hwf-staffapp",
+                "branch": "master",
+                "commit_sha": "abc123def456",
+            }
+
+            class Conn:
+                def close(self):
+                    return None
+
+            with (
+                patch("rag.web.connect", return_value=Conn()),
+                patch("rag.web.resolve_repositories", return_value=[repo]),
+                patch("rag.web.checkout_dir", return_value=root),
+            ):
+                status, payload = run_supported({"repo": "hmcts/hwf-staffapp", "name": "submissions"})
+                used_status, used_payload = run_used({"repo": "hmcts/hwf-staffapp"})
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["apis"][0]["url"].startswith(
+            "https://github.com/hmcts/hwf-staffapp/blob/abc123def456/app/controllers/api/submissions_controller.rb"
+        ))
+        self.assertIn("config/routes.rb", payload["apis"][0]["route_url"])
+        self.assertEqual(used_status, 200)
+        self.assertGreaterEqual(used_payload["count"], 1)
+        with self.assertRaises(ValueError):
+            run_supported({})
+        with self.assertRaises(ValueError):
+            run_used({})
+
+
+def _write_api_checkout(root: Path) -> None:
+    _write(root, "config/routes.rb", """
+      Rails.application.routes.draw do
+        namespace :api do
+          post 'submissions' => 'submissions#create'
+        end
+        get 'checklist' => 'home#checklist'
+        get '/health' => 'health_status#show', defaults: { format: 'json' }
+      end
+    """)
+    _write(root, "app/controllers/api/submissions_controller.rb", """
+      class SubmissionsController < ApplicationController
+        before_action :authenticate_or_request_with_http_token
+
+        def create
+          online_application = params.require(:online_application).permit(:married, children_age_band: {})
+          locale = params.require(:locale)
+          render json: { result: true, message: 'saved' }
+        end
+      end
+    """)
+    _write(root, "app/controllers/health_status_controller.rb", """
+      class HealthStatusController < ApplicationController
+        def show
+          render json: { status: :ok }
+        end
+      end
+    """)
+    _write(root, "app/services/benefit_check_client.rb", """
+      class BenefitCheckClient
+        def check(params)
+          req = Net::HTTP::Post.new('/api/benefit_checks')
+          req.body = params
+          response = req
+          response['benefit_checker_status']
+        end
+      end
+    """)
+    _write(root, "app/services/benefit_check_service.rb", """
+      class BenefitCheckService
+        def call
+          client.check(params)
+        end
+
+        def params
+          {
+            id: id,
+            ni_number: ni_number,
+            surname: surname,
+            birth_date: birth_date
+          }
+        end
+      end
+    """)
+    _write(root, "app/services/address_lookup.rb", """
+      class AddressLookup
+        def access_token
+          req = Net::HTTP::Post.new('/oauth2/token/v1')
+          req.set_form_data('grant_type' => 'client_credentials')
+        end
+      end
+    """)
+    _write(root, "app/services/courtfinder_api.rb", """
+      class CourtfinderAPI
+        SEARCH_PATH = '/v2/proxy/search/postcode/%<postcode>s/serviceArea/%<aol>s'
+        def get_request(path)
+          Net::HTTP::Get.new(path)
+        end
+        def court_for(postcode)
+          get_request(format(SEARCH_PATH, postcode: postcode, aol: 'aol'))
+        end
       end
     """)
 

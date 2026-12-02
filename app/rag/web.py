@@ -40,6 +40,7 @@ from rag.intent import impact_target
 from rag.log import logger
 from rag.plan import retrieval_model
 from rag.search import Hit, impact, retrieve
+from rag.apis import supported_apis, used_apis
 from rag.erd import entity_diagram
 from rag.sequence import sequence_diagram
 from rag.usage import Meter, Stage
@@ -129,6 +130,8 @@ class Handler(BaseHTTPRequestHandler):
             "/api/flow": run_flow,
             "/api/sequence": run_sequence,
             "/api/erd": run_erd,
+            "/api/supported": run_supported,
+            "/api/used": run_used,
             "/api/features": run_features,
             "/api/testing": run_testing,
             "/api/history": run_history,
@@ -874,6 +877,86 @@ def _attach_erd_urls(diagram: dict, repo: str, commit_sha: str) -> None:
         url = github_blob_url(repo, commit_sha, str(edge["path"]), int(edge.get("line") or 1), int(edge.get("line") or 1))
         if url:
             edge["url"] = url
+
+
+def run_supported(body: dict) -> tuple[int, dict]:
+    """The APIs one repository serves."""
+    return _run_api_catalogue(body, supported_apis, "Read the APIs this application supports")
+
+
+def run_used(body: dict) -> tuple[int, dict]:
+    """The APIs one repository calls."""
+    return _run_api_catalogue(body, used_apis, "Read the APIs this application calls")
+
+
+def _run_api_catalogue(body: dict, reader, stage: str) -> tuple[int, dict]:
+    repo = _optional_repo(body)
+    if not repo:
+        raise ValueError("Choose one repository")
+    name = _optional_name(body)
+    try:
+        conn = connect()
+    except SystemExit as exc:
+        return 503, {"error": _failure_text(exc)}
+    try:
+        repositories = resolve_repositories(conn, repo)
+    except SystemExit as exc:
+        return 400, {"error": _failure_text(exc)}
+    finally:
+        conn.close()
+    if len(repositories) != 1:
+        raise ValueError("Choose one repository")
+    item = repositories[0]
+    root = checkout_dir(item["name"])
+    if not root.is_dir():
+        return 404, {"error": "The checkout for this repository is not on disk."}
+    started = time.perf_counter()
+    catalogue = reader(root, name or None)
+    _attach_api_urls(catalogue, item["name"], str(item.get("commit_sha") or ""))
+    shown = len(catalogue.get("apis") or [])
+    if catalogue.get("message"):
+        found = catalogue["message"]
+    elif name:
+        found = "1 API." if shown == 1 else f"{shown} APIs."
+    else:
+        count = int(catalogue.get("count") or 0)
+        found = "1 API." if count == 1 else f"{count} APIs."
+    meter = Meter()
+    meter.add(Stage(stage, time.perf_counter() - started, note=found))
+    return 200, {
+        "repositories": [_scope(item)],
+        **catalogue,
+        "usage": meter.as_dict(),
+    }
+
+
+def _attach_api_urls(catalogue: dict, repo: str, commit_sha: str) -> None:
+    for api in catalogue.get("apis") or []:
+        if not isinstance(api, dict):
+            continue
+        if api.get("file"):
+            url = github_blob_url(repo, commit_sha, str(api["file"]), int(api.get("line") or 1), int(api.get("line") or 1))
+            if url:
+                api["url"] = url
+        if api.get("route_file"):
+            url = github_blob_url(
+                repo,
+                commit_sha,
+                str(api["route_file"]),
+                int(api.get("route_line") or 1),
+                int(api.get("route_line") or 1),
+            )
+            if url:
+                api["route_url"] = url
+
+
+def _optional_name(body: dict) -> str:
+    value = body.get("name", "")
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        raise ValueError("API name must be text")
+    return " ".join(value.split())[:200]
 
 
 def _optional_focus(body: dict) -> str:

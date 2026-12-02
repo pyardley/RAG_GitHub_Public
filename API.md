@@ -45,6 +45,8 @@ A written answer waits on the language model. With Ollama that wait can run to `
 - [POST /api/flow](#post-apiflow)
 - [POST /api/sequence](#post-apisequence)
 - [POST /api/erd](#post-apierd)
+- [POST /api/supported](#post-apisupported)
+- [POST /api/used](#post-apiused)
 - [POST /api/history](#post-apihistory)
 - [POST /api/ingest](#post-apiingest)
 - [POST /api/remove](#post-apiremove)
@@ -594,6 +596,71 @@ The ActiveRecord tables and the associations that stay in the database. A flow c
 Framework tables such as `active_storage`, `action_text`, `schema_migrations`, and `ar_internal_metadata` are left out. A `belongs_to` whose table is not in the checkout is counted in `note` and is not drawn. `message` is set when `focus` names nothing. `table_count` is the number of application tables before a focus is applied.
 
 400 when the repository is missing or the focus is not text. 404 when the checkout is not on disk.
+
+## POST /api/supported
+
+The APIs this application serves. A route counts when its path is under `api` or it is declared as JSON. HTML form steps are left out. The page calls this from the APIs supported tab.
+
+```json
+{
+  "repo": "hmcts/hwf-staffapp",
+  "name": "submissions"
+}
+```
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `repo` | yes | One indexed repository. |
+| `name` | no | An API name or path. Omit it to list every supported API. A name returns that API and its request and response fields. |
+
+```json
+{
+  "repositories": [],
+  "apis": [
+    {
+      "name": "submissions",
+      "verb": "POST",
+      "path": "/api/submissions",
+      "host": "",
+      "auth": "HTTP token",
+      "request": [
+        {
+          "name": "online_application",
+          "required": true,
+          "children": [{"name": "married", "required": false, "children": []}]
+        }
+      ],
+      "response": [{"name": "result", "required": false, "children": []}],
+      "summary": "online_application, married",
+      "file": "app/controllers/api/submissions_controller.rb",
+      "line": 4,
+      "url": "https://github.com/hmcts/hwf-staffapp/blob/abc123def456/app/controllers/api/submissions_controller.rb#L4",
+      "route_file": "config/routes.rb",
+      "route_line": 3,
+      "route_url": "https://github.com/hmcts/hwf-staffapp/blob/abc123def456/config/routes.rb#L3"
+    }
+  ],
+  "detail": true,
+  "note": "APIs this application supports. A route counts when its path is under api or it is declared as JSON. HTML form steps are left out.",
+  "message": "",
+  "count": 4,
+  "usage": {}
+}
+```
+
+`detail` is false for a blank name, and the page then shows the verb, path, auth, and a short `summary` of the request fields. `detail` is true when `name` matches, and the page shows the request tree and the response keys. `message` is set when the name matches nothing. `count` is the number of APIs before the name is applied. A request field comes from `params.require` and `permit`. A response field comes from `render json:`.
+
+400 when the repository is missing or the name is not text. 404 when the checkout is not on disk.
+
+## POST /api/used
+
+The HTTP calls this application makes. The page calls this from the APIs used tab. The body is the same as [POST /api/supported](#post-apisupported): `repo` is required and `name` is optional.
+
+A call counts when the code builds it with `Net::HTTP`, Faraday, or `connection.get` and the other verbs. The request fields are the ones the code puts in the body, the query, or the form, followed one step to the method that builds the hash. A path that is a method argument is filled in from each caller that passes a literal, a constant, or an interpolation. `host` is a URL, a `Settings` path, or the name of an environment variable, never a secret. `auth` is `client credentials` when the form sends `grant_type` or `client_secret`.
+
+`detail`, `message`, and `count` mean the same as for a supported API. A blank name lists every call. A name such as `benefit_checks` returns that call.
+
+400 when the repository is missing or the name is not text. 404 when the checkout is not on disk.
 
 ## POST /api/history
 
