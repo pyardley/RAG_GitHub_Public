@@ -516,7 +516,7 @@
       </label>
       <div id="erd-sql-wrap" hidden>
         <label>SQL
-          <textarea id="erd-sql" rows="4" spellcheck="false" placeholder="SELECT a.first_name, a.last_name, b.amount_to_pay&#10;FROM applicants a, applications b&#10;WHERE a.id = 123"></textarea>
+          <textarea id="erd-sql" rows="4" spellcheck="false" placeholder="SELECT a.*, b.amount_to_pay&#10;FROM applicants a, applications b&#10;WHERE a.id = 123"></textarea>
         </label>
         <button type="button" id="erd-translate">Translate</button>
       </div>
@@ -603,7 +603,7 @@
         button: "Show",
         answer: false,
         k: false,
-        hint: "Leave this blank to draw every application table. A name such as Application or online_applications draws that table and the tables it joins. A box opens the model on the indexed commit, or db/schema.rb when the table has no model. Framework tables such as active_storage are left out. A star on a line is many and a 1 is one. A dashed line is polymorphic or goes through another table. A SQL select below is translated into a console command. Each table becomes its model, and the joins between them are added. A short alias such as applicants a can stand in for the table."
+        hint: "Leave this blank to draw every application table. A name such as Application or online_applications draws that table and the tables it joins. A box opens the model on the indexed commit, or db/schema.rb when the table has no model. Framework tables such as active_storage are left out. A star on a line is many and a 1 is one. A dashed line is polymorphic or goes through another table. A SQL select below is translated into a console command. Each table becomes its model, and the joins between them are added. A short alias such as applicants a can stand in for the table. applicants.* or a.* lists every column of that table."
       },
       supported: {
         label: "API name",

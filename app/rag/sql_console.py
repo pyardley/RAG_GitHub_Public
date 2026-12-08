@@ -31,6 +31,7 @@ _PREDICATE = re.compile(
     re.IGNORECASE,
 )
 _QUALIFIED = re.compile(r"^(\w+)\.(\w+)$")
+_STAR = re.compile(r"^(\w+)\.\*$")
 _IDENTIFIER = re.compile(r"^[A-Za-z_]\w*$")
 _NUMBER = re.compile(r"^-?\d+(?:\.\d+)?$")
 
@@ -352,6 +353,12 @@ def _columns(
     notes: list[str] = []
     for item in selected:
         item = re.sub(r"\s+as\s+\w+$", "", item, flags=re.IGNORECASE).strip()
+        star = _STAR.match(item)
+        if star:
+            table = _resolve(star.group(1), aliases, chosen)
+            _known(table, set(chosen), catalog)
+            rendered.extend(_every_column(table, root, catalog))
+            continue
         qualified = _QUALIFIED.match(item)
         if qualified:
             table, column = _resolve(qualified.group(1), aliases, chosen), qualified.group(2)
@@ -366,6 +373,15 @@ def _columns(
         _remember(notes, note)
         rendered.append(f":{column}")
     return rendered, notes
+
+
+def _every_column(table: str, root: str, catalog: dict[str, dict]) -> list[str]:
+    names = list(catalog[table].get("columns") or [])
+    if not names:
+        raise ValueError(f"The {table} table has no columns.")
+    if table == root:
+        return [f":{name}" if _IDENTIFIER.match(name) else f'"{table}.{name}"' for name in names]
+    return [f'"{table}.{name}"' for name in names]
 
 
 def _correct_column(name: str, table: dict) -> tuple[str, str]:

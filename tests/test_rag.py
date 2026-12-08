@@ -2279,6 +2279,7 @@ class WebTest(unittest.TestCase):
             self.assertIn('id="erd-translate"', page)
             self.assertIn("A SQL select below is translated into a console command.", page)
             self.assertIn("A short alias such as applicants a can stand in for the table.", page)
+            self.assertIn("applicants.* or a.* lists every column of that table.", page)
             self.assertIn("function renderHistory", page)
             self.assertIn("app/helpers/application_helper.rb", page)
             self.assertIn("Step backward and Step forward move through the changes", page)
@@ -4690,6 +4691,11 @@ class ErdTest(unittest.TestCase):
               WHERE applicants.id = 123
             """
             console = rails_console(root, statement)
+            starred = rails_console(root, """
+              SELECT a.*, b.amount_to_pay
+              FROM applicants a, applications b
+              WHERE a.id = 123
+            """)
             repo = {
                 "id": 1,
                 "name": "hmcts/hwf-staffapp",
@@ -4716,6 +4722,10 @@ class ErdTest(unittest.TestCase):
         ))
         self.assertIn("ammount_to_pay was read as amount_to_pay", console["note"])
         self.assertEqual(console["message"], "")
+        self.assertEqual(starred["command"], (
+            "Applicant.joins(:application).where(id: 123).pluck("
+            ':id, :application_id, :first_name, :last_name, "applications.amount_to_pay")'
+        ))
         self.assertEqual(status, 200)
         self.assertEqual(payload["console"]["command"], console["command"])
         self.assertNotIn("tables", payload)
@@ -4812,6 +4822,28 @@ class SqlConsoleTest(unittest.TestCase):
         )
         self.assertEqual(repeated["command"], "")
         self.assertIn("The alias a is used for more than one table", repeated["message"])
+
+    def test_a_table_star_lists_every_column(self):
+        statement = """
+          SELECT a.*, b.amount_to_pay
+          FROM applicants a, applications b
+          WHERE a.id = 123
+        """
+        result = translate_sql(self.catalog(), self.associations(), statement)
+        self.assertEqual(result["command"], (
+            "Applicant.joins(:application).where(id: 123).pluck("
+            ':application_id, :first_name, :last_name, "applications.amount_to_pay")'
+        ))
+        other = translate_sql(
+            self.catalog(),
+            self.associations(),
+            "SELECT a.first_name, b.* FROM applicants a, applications b WHERE a.id = 123",
+        )
+        self.assertEqual(other["command"], (
+            "Applicant.joins(:application).where(id: 123).pluck("
+            ':first_name, "applications.reference", "applications.amount_to_pay", "applications.office_id")'
+        ))
+        self.assertEqual(other["message"], "")
 
 
 def _write_applicant_checkout(root: Path) -> None:
