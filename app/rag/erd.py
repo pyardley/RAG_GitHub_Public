@@ -126,6 +126,7 @@ class _Edge:
 def entity_diagram(root: Path, focus: str | None = None) -> dict:
     """Tables and associations in one checkout. ``focus`` keeps one table and its neighbours."""
     tables, edges, unresolved, has_schema = _load(root)
+    catalogue = _model_catalogue(tables)
     note = _note(has_schema, bool(tables), unresolved)
     asked = " ".join((focus or "").split())
     chosen = _match_focus(asked, tables) if asked else ""
@@ -151,7 +152,20 @@ def entity_diagram(root: Path, focus: str | None = None) -> dict:
         "message": message,
         "focus": chosen,
         "table_count": total,
+        "models": catalogue,
     }
+
+
+def _model_catalogue(tables: dict[str, _Table]) -> list[dict]:
+    """Every application model and the table it stores, for the list beside the diagram."""
+    rows = [
+        {"model": model, "table": table.name, "path": table.path, "line": table.line}
+        for table in tables.values()
+        if not table.polymorphic
+        for model in table.models
+    ]
+    rows.sort(key=lambda item: (item["model"].lower(), item["table"]))
+    return rows
 
 
 def table_names(root: Path) -> list[dict]:
@@ -491,9 +505,15 @@ def _parse_model_file(text: str, path: str, models: dict[str, _Model]) -> None:
                     })
         if code and current is None:
             match = _CLASS.match(code)
-            if match and match.group("name") not in models:
-                current = _Model(match.group("name"), match.group("parent"), path, number)
-                models[current.name] = current
+            if match:
+                name = match.group("name")
+                parent = match.group("parent")
+                existing = models.get(name)
+                # A form object can reuse a model name, as Forms::Evidence::HmrcCheck
+                # does. The ActiveRecord class is the one that stores a table.
+                current = _Model(name, parent, path, number)
+                if existing is None or (_is_root(parent) and not _is_root(existing.parent)):
+                    models[name] = current
                 class_depth = depth
         if code:
             depth += len(_OPEN.findall(code)) + code.count("{")

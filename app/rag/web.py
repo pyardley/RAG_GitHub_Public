@@ -895,6 +895,12 @@ def _attach_erd_urls(diagram: dict, repo: str, commit_sha: str) -> None:
         url = github_blob_url(repo, commit_sha, str(table["path"]), int(table.get("line") or 1), int(table.get("line") or 1))
         if url:
             table["url"] = url
+    for model in diagram.get("models") or []:
+        if not isinstance(model, dict) or not model.get("path"):
+            continue
+        url = github_blob_url(repo, commit_sha, str(model["path"]), int(model.get("line") or 1), int(model.get("line") or 1))
+        if url:
+            model["url"] = url
     for edge in diagram.get("associations") or []:
         if not isinstance(edge, dict) or not edge.get("path"):
             continue

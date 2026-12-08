@@ -599,6 +599,8 @@ Framework tables such as `active_storage`, `action_text`, `schema_migrations`, a
 
 `names: true` returns `tables` instead of the diagram. Each entry has `name` and `models`. Polymorphic names are left out. The page uses this list for the From and To fields, and narrows it as you type.
 
+`models` lists every application model and the table it stores, whether or not the diagram is focused. Each entry has `model`, `table`, `path`, and `line`. A form object that reuses a model name does not replace the ActiveRecord class.
+
 400 when the repository is missing, a name is not text, or `join` is set without both tables. 404 when the checkout is not on disk.
 
 ## POST /api/supported

@@ -2278,6 +2278,8 @@ class WebTest(unittest.TestCase):
             self.assertIn('id="erd-join"', page)
             self.assertIn('role="combobox"', page)
             self.assertIn("From and To list the tables. The list narrows as you type.", page)
+            self.assertIn("A list beside the diagram names each model and the table it stores.", page)
+            self.assertIn('aside.className = "erd-models"', page)
             self.assertIn('copy.textContent = "Copy"', page)
             self.assertIn("navigator.clipboard.writeText", page)
             self.assertIn("function renderHistory", page)
@@ -4602,6 +4604,51 @@ class ErdTest(unittest.TestCase):
         missing = entity_diagram(root, "NoSuchModel")
         self.assertEqual(missing["tables"], [])
         self.assertIn("No table or model named NoSuchModel", missing["message"])
+        stored = {(row["model"], row["table"]) for row in diagram["models"]}
+        self.assertIn(("Child", "people"), stored)
+        self.assertIn(("Application", "applications"), stored)
+
+    def test_a_form_object_does_not_hide_the_model_of_the_same_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, "db/schema.rb", """
+              create_table "hmrc_checks" do |t|
+                t.bigint "evidence_check_id", null: false
+              end
+              create_table "hmrc_calls" do |t|
+                t.bigint "hmrc_check_id", null: false
+              end
+              create_table "evidence_checks" do |t|
+                t.string "name"
+              end
+            """)
+            _write(root, "app/models/forms/evidence/hmrc_check.rb", """
+              module Forms
+                module Evidence
+                  class HmrcCheck < ::FormObject
+                  end
+                end
+              end
+            """)
+            _write(root, "app/models/hmrc_check.rb", """
+              class HmrcCheck < ActiveRecord::Base
+                belongs_to :evidence_check, optional: false
+                has_many :hmrc_calls, dependent: :destroy
+              end
+            """)
+            _write(root, "app/models/hmrc_call.rb", """
+              class HmrcCall < ApplicationRecord
+                belongs_to :hmrc_check, optional: false
+              end
+            """)
+            diagram = entity_diagram(root)
+        checks = next(table for table in diagram["tables"] if table["name"] == "hmrc_checks")
+        self.assertEqual(checks["models"], ["HmrcCheck"])
+        edges = {(edge["from"], edge["to"], edge["label"]) for edge in diagram["associations"]}
+        self.assertIn(("hmrc_calls", "hmrc_checks", "hmrc_check"), edges)
+        stored = {(row["model"], row["table"]) for row in diagram["models"]}
+        self.assertIn(("HmrcCall", "hmrc_calls"), stored)
+        self.assertIn(("HmrcCheck", "hmrc_checks"), stored)
 
     def test_a_through_association_is_a_dashed_line(self):
         with tempfile.TemporaryDirectory() as tmp:

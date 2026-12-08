@@ -336,7 +336,44 @@
     }
     .sequence-actor.owner text { fill: var(--accent-ink); }
     .erd { display: grid; gap: 0.45rem; }
+    .erd-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 20rem;
+      gap: 0.75rem;
+      align-items: start;
+    }
+    .erd-models {
+      max-height: 70vh;
+      overflow: auto;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--paper);
+      padding: 0.75rem;
+    }
+    .erd-models h2 { margin: 0; font-size: 1rem; }
+    .erd-models .scope { margin: 0.25rem 0 0.55rem; }
+    .erd-models ul { list-style: none; margin: 0.45rem 0 0; padding: 0; }
+    .erd-models li {
+      display: flex;
+      justify-content: space-between;
+      gap: 0.6rem;
+      padding: 0.28rem 0;
+      border-top: 1px solid var(--line);
+      font-size: 0.85rem;
+    }
+    .erd-model-name { color: var(--accent); }
+    a.erd-model-name { text-decoration: none; }
+    a.erd-model-name:hover { text-decoration: underline; }
+    .erd-model-table {
+      color: var(--muted);
+      font: 0.78rem/1.4 ui-monospace, "Cascadia Code", "SF Mono", Consolas, monospace;
+      text-align: right;
+    }
+    .erd-model-empty { color: var(--muted); border-top: 0; }
     .erd-frame { height: 70vh; }
+    @media (max-width: 720px) {
+      .erd-layout { grid-template-columns: 1fr; }
+    }
     .erd-node rect { fill: var(--paper); stroke: var(--line); }
     .erd-node .erd-head { fill: var(--accent); stroke: var(--accent); }
     .erd-node.focused .erd-head { stroke: var(--ink); stroke-width: 2.5; }
@@ -693,7 +730,7 @@
         button: "Show",
         answer: false,
         k: false,
-        hint: "Leave this blank to draw every application table. A name such as Application or online_applications draws that table and the tables it joins. A box opens the model on the indexed commit, or db/schema.rb when the table has no model. Framework tables such as active_storage are left out. A star on a line is many and a 1 is one. A dashed line is polymorphic or goes through another table. From and To list the tables. The list narrows as you type. The join goes through other tables when there is no direct foreign key."
+        hint: "Leave this blank to draw every application table. A name such as Application or online_applications draws that table and the tables it joins. A box opens the model on the indexed commit, or db/schema.rb when the table has no model. Framework tables such as active_storage are left out. A star on a line is many and a 1 is one. A dashed line is polymorphic or goes through another table. From and To list the tables. The list narrows as you type. The join goes through other tables when there is no direct foreign key. A list beside the diagram names each model and the table it stores."
       },
       supported: {
         label: "API name",
@@ -2147,11 +2184,69 @@
       }
     }
 
+    function erdModelWindow(models) {
+      const aside = document.createElement("aside");
+      aside.className = "erd-models";
+      aside.setAttribute("aria-label", "Models");
+      const heading = document.createElement("h2");
+      heading.textContent = "Models";
+      const note = document.createElement("p");
+      note.className = "scope";
+      note.textContent = "Each class stores the table beside it.";
+      const filter = document.createElement("input");
+      filter.type = "text";
+      filter.placeholder = "DwpApiCall";
+      filter.setAttribute("aria-label", "Narrow the models");
+      filter.autocomplete = "off";
+      const list = document.createElement("ul");
+      aside.append(heading, note, filter, list);
+      const rows = [...models].sort((a, b) => String(a.model).localeCompare(String(b.model)));
+
+      function paint() {
+        const needle = compactName(filter.value);
+        list.replaceChildren();
+        const shown = rows.filter((row) => {
+          if (!needle) return true;
+          return compactName(row.model).includes(needle) || compactName(row.table).includes(needle);
+        });
+        if (!shown.length) {
+          const empty = document.createElement("li");
+          empty.className = "erd-model-empty";
+          empty.textContent = rows.length ? "No matching model" : "No models";
+          list.append(empty);
+          return;
+        }
+        for (const row of shown) {
+          const item = document.createElement("li");
+          const name = document.createElement(row.url ? "a" : "span");
+          name.className = "erd-model-name";
+          name.textContent = row.model;
+          if (row.url) {
+            name.href = row.url;
+            name.target = "_blank";
+            name.rel = "noreferrer";
+          }
+          const table = document.createElement("span");
+          table.className = "erd-model-table";
+          table.textContent = row.table;
+          item.append(name, table);
+          list.append(item);
+        }
+      }
+
+      filter.addEventListener("input", paint);
+      paint();
+      return aside;
+    }
+
     async function renderErd(body) {
       const panel = output;
+      const layout = document.createElement("div");
+      layout.className = "erd-layout";
       const wrap = document.createElement("div");
       wrap.className = "erd";
-      panel.append(wrap);
+      layout.append(wrap, erdModelWindow(body.models || []));
+      panel.append(layout);
       if (body.note) {
         const note = document.createElement("p");
         note.className = "scope";
