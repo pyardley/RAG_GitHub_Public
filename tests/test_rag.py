@@ -2278,6 +2278,8 @@ class WebTest(unittest.TestCase):
             self.assertIn('id="erd-join"', page)
             self.assertIn('role="combobox"', page)
             self.assertIn("From and To list the tables. The list narrows as you type.", page)
+            self.assertIn('copy.textContent = "Copy"', page)
+            self.assertIn("navigator.clipboard.writeText", page)
             self.assertIn("function renderHistory", page)
             self.assertIn("app/helpers/application_helper.rb", page)
             self.assertIn("Step backward and Step forward move through the changes", page)

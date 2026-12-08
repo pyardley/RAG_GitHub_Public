@@ -69,6 +69,19 @@
     #erd-join-wrap .row { margin-top: 0; }
     .erd-join { display: grid; gap: 0.45rem; margin-bottom: 0.8rem; }
     .erd-join pre.code { margin: 0; }
+    .erd-sql { position: relative; }
+    .erd-sql pre.code { padding-right: 5.5rem; }
+    .erd-sql button {
+      position: absolute;
+      top: 0.45rem;
+      right: 0.45rem;
+      padding: 0.2rem 0.55rem;
+      font-size: 0.82rem;
+      background: #24352c;
+      color: var(--code-ink);
+      border: 1px solid #3d5246;
+    }
+    .erd-sql button:hover { background: #2e4538; }
     .combo { position: relative; display: block; }
     .combo-list {
       position: absolute;
@@ -2058,6 +2071,45 @@
       }
     }
 
+    function copyWithCommand(sql) {
+      const area = document.createElement("textarea");
+      area.value = sql;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.append(area);
+      area.select();
+      let copied = false;
+      try {
+        copied = document.execCommand("copy");
+      } catch (error) {
+        copied = false;
+      }
+      area.remove();
+      return copied;
+    }
+
+    async function copyErdSql(sql, button) {
+      let copied = copyWithCommand(sql);
+      if (!copied) {
+        try {
+          await navigator.clipboard.writeText(sql);
+          copied = true;
+        } catch (error) {
+          copied = false;
+        }
+      }
+      if (!copied) {
+        setTabStatus("erd", "The SQL could not be copied", true);
+        return;
+      }
+      setTabStatus("erd", "");
+      button.textContent = "Copied";
+      setTimeout(() => {
+        if (button.isConnected) button.textContent = "Copy";
+      }, 1500);
+    }
+
     function showErdJoin(result) {
       const panel = panels.erd;
       let block = panel.querySelector(".erd-join");
@@ -2074,10 +2126,18 @@
         block.append(message);
       }
       if (result.sql) {
+        const sql = result.sql;
+        const frame = document.createElement("div");
+        frame.className = "erd-sql";
         const pre = document.createElement("pre");
         pre.className = "code";
-        pre.textContent = result.sql;
-        block.append(pre);
+        pre.textContent = sql;
+        const copy = document.createElement("button");
+        copy.type = "button";
+        copy.textContent = "Copy";
+        copy.addEventListener("click", () => copyErdSql(sql, copy));
+        frame.append(pre, copy);
+        block.append(frame);
       }
       if (result.note) {
         const note = document.createElement("p");
