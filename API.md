@@ -595,7 +595,9 @@ The ActiveRecord tables and the associations that stay in the database. A flow c
 
 Framework tables such as `active_storage`, `action_text`, `schema_migrations`, and `ar_internal_metadata` are left out. A `belongs_to` whose table is not in the checkout is counted in `note` and is not drawn. `message` is set when `focus` names nothing. `table_count` is the number of application tables before a focus is applied.
 
-400 when the repository is missing or the focus is not text. 404 when the checkout is not on disk.
+`sql` is an optional select. When it is present the response also has `console`, with `command`, `note`, and `message`. `translate: true` returns only that command and skips the diagram. The command uses the model for each table and adds a join the models declare. A table alias such as `applicants a` or `applicants AS a` is accepted, and the command uses the table name. A column name that is one edit from a real column is corrected in `note`. `OR`, `GROUP BY`, `HAVING`, `UNION`, a subquery, or a right join sets `message` and leaves `command` empty.
+
+400 when the repository is missing, the focus is not text, or the SQL is not text. 404 when the checkout is not on disk.
 
 ## POST /api/supported
 

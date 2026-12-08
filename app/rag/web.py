@@ -41,7 +41,7 @@ from rag.log import logger
 from rag.plan import retrieval_model
 from rag.search import Hit, impact, retrieve
 from rag.apis import supported_apis, used_apis
-from rag.erd import entity_diagram
+from rag.erd import entity_diagram, rails_console
 from rag.sequence import sequence_diagram
 from rag.usage import Meter, Stage
 
@@ -829,6 +829,10 @@ def run_erd(body: dict) -> tuple[int, dict]:
     if not repo:
         raise ValueError("Choose one repository")
     focus = _optional_focus(body)
+    sql = _optional_sql(body)
+    translate = body.get("translate") is True
+    if translate and not sql:
+        raise ValueError("Enter a SQL statement")
     try:
         conn = connect()
     except SystemExit as exc:
@@ -846,7 +850,19 @@ def run_erd(body: dict) -> tuple[int, dict]:
     if not root.is_dir():
         return 404, {"error": "The checkout for this repository is not on disk."}
     started = time.perf_counter()
+    if translate:
+        console = rails_console(root, sql)
+        found = "1 console command." if console.get("command") else (console.get("message") or "No console command.")
+        meter = Meter()
+        meter.add(Stage("Translate the SQL", time.perf_counter() - started, note=found))
+        return 200, {
+            "repositories": [_scope(item)],
+            "console": console,
+            "usage": meter.as_dict(),
+        }
     diagram = entity_diagram(root, focus)
+    if sql:
+        diagram["console"] = rails_console(root, sql)
     _attach_erd_urls(diagram, item["name"], str(item.get("commit_sha") or ""))
     count = len(diagram.get("tables") or [])
     if diagram.get("message"):
@@ -957,6 +973,18 @@ def _optional_name(body: dict) -> str:
     if not isinstance(value, str):
         raise ValueError("API name must be text")
     return " ".join(value.split())[:200]
+
+
+def _optional_sql(body: dict) -> str:
+    value = body.get("sql", "")
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        raise ValueError("SQL must be text")
+    text = value.strip()
+    if len(text) > 4_000:
+        raise ValueError("SQL must be 4000 characters or fewer")
+    return text
 
 
 def _optional_focus(body: dict) -> str:

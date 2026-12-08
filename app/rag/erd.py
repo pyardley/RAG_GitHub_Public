@@ -12,6 +12,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from rag.sql_console import translate_sql
+
 _CREATE = re.compile(r'^create_table\s+"(?P<name>[^"]+)"(?P<opts>.*?)\sdo\s*\|t\|\s*$')
 _COLUMN = re.compile(
     r"^t\.(?P<type>bigint|integer|int|string|text|boolean|datetime|date|decimal|"
@@ -125,16 +127,8 @@ class _Edge:
 
 def entity_diagram(root: Path, focus: str | None = None) -> dict:
     """Tables and associations in one checkout. ``focus`` keeps one table and its neighbours."""
-    schema_path = root / "db" / "schema.rb"
-    schema_text = ""
-    if schema_path.is_file() and schema_path.stat().st_size <= 1_000_000:
-        schema_text = schema_path.read_text(encoding="utf-8", errors="replace")
-    tables = _parse_schema(schema_text, "db/schema.rb") if schema_text else {}
-    models = _parse_models(root)
-    _attach_models(tables, models)
-    edges, unresolved = _associations(tables, models, "db/schema.rb")
-    _mark_references(tables, edges)
-    note = _note(bool(schema_text), bool(tables), unresolved)
+    tables, edges, unresolved, has_schema = _load(root)
+    note = _note(has_schema, bool(tables), unresolved)
     asked = " ".join((focus or "").split())
     chosen = _match_focus(asked, tables) if asked else ""
     total = len(tables)
@@ -160,6 +154,39 @@ def entity_diagram(root: Path, focus: str | None = None) -> dict:
         "focus": chosen,
         "table_count": total,
     }
+
+
+def rails_console(root: Path, sql: str) -> dict:
+    """The console command for a simple select against this checkout's models."""
+    tables, edges, _, _ = _load(root)
+    catalog = [
+        {
+            "name": table.name,
+            "models": list(table.models),
+            "columns": [column.name for column in table.columns],
+        }
+        for table in tables.values()
+        if not table.polymorphic
+    ]
+    associations = [
+        {"from": edge.source, "to": edge.target, "label": edge.label, "inverse": edge.inverse}
+        for edge in edges
+        if edge.kind != "polymorphic"
+    ]
+    return translate_sql(catalog, associations, sql)
+
+
+def _load(root: Path) -> tuple[dict[str, _Table], list[_Edge], int, bool]:
+    schema_path = root / "db" / "schema.rb"
+    schema_text = ""
+    if schema_path.is_file() and schema_path.stat().st_size <= 1_000_000:
+        schema_text = schema_path.read_text(encoding="utf-8", errors="replace")
+    tables = _parse_schema(schema_text, "db/schema.rb") if schema_text else {}
+    models = _parse_models(root)
+    _attach_models(tables, models)
+    edges, unresolved = _associations(tables, models, "db/schema.rb")
+    _mark_references(tables, edges)
+    return tables, edges, unresolved, bool(schema_text)
 
 
 def _present(table: _Table, focused_view: bool, chosen: str) -> dict:
