@@ -338,12 +338,15 @@
     .erd { display: grid; gap: 0.45rem; }
     .erd-layout {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) 20rem;
+      grid-template-columns: minmax(0, 1fr);
       gap: 0.75rem;
       align-items: start;
     }
+    .erd-find { display: flex; gap: 0.4rem; align-items: center; flex: 1 1 16rem; color: var(--muted); font-size: 0.85rem; }
+    .erd-find .combo { flex: 1 1 12rem; }
+    .erd-find input { padding: 0.3rem 0.55rem; font-size: 0.85rem; }
     .erd-models {
-      max-height: 70vh;
+      max-height: 22rem;
       overflow: auto;
       border: 1px solid var(--line);
       border-radius: 8px;
@@ -371,12 +374,11 @@
     }
     .erd-model-empty { color: var(--muted); border-top: 0; }
     .erd-frame { height: 70vh; }
-    @media (max-width: 720px) {
-      .erd-layout { grid-template-columns: 1fr; }
-    }
+    .erd-frame a { cursor: grab; }
+    .erd-frame.panning, .erd-frame.panning a { cursor: grabbing; }
     .erd-node rect { fill: var(--paper); stroke: var(--line); }
     .erd-node .erd-head { fill: var(--accent); stroke: var(--accent); }
-    .erd-node.focused .erd-head { stroke: var(--ink); stroke-width: 2.5; }
+    .erd-node.focused .erd-head, .erd-node.erd-picked .erd-head { stroke: var(--ink); stroke-width: 2.5; }
     .erd-node.polymorphic .erd-head { fill: var(--paper); stroke: var(--accent); stroke-dasharray: 4 3; }
     .erd-node text { font: 12px/1.25 "Segoe UI", "Helvetica Neue", sans-serif; fill: var(--ink); }
     .erd-node .erd-title { fill: var(--accent-ink); font-weight: 650; }
@@ -730,7 +732,7 @@
         button: "Show",
         answer: false,
         k: false,
-        hint: "Leave this blank to draw every application table. A name such as Application or online_applications draws that table and the tables it joins. A box opens the model on the indexed commit, or db/schema.rb when the table has no model. Framework tables such as active_storage are left out. A star on a line is many and a 1 is one. A dashed line is polymorphic or goes through another table. From and To list the tables. The list narrows as you type. The join goes through other tables when there is no direct foreign key. A list beside the diagram names each model and the table it stores."
+        hint: "Leave this blank to draw every application table. A name such as Application or online_applications draws that table and the tables it joins. A box opens the model on the indexed commit, or db/schema.rb when the table has no model. Framework tables such as active_storage are left out. A star on a line is many and a 1 is one. A dashed line is polymorphic or goes through another table. From and To list the tables. The list narrows as you type. The join goes through other tables when there is no direct foreign key. A list below the diagram names each model and the table it stores. Drag the diagram to move it. Table centres the diagram on the table you choose."
       },
       supported: {
         label: "API name",
@@ -2469,6 +2471,7 @@
       if (table.polymorphic) classes.push("polymorphic");
       if (table.focused) classes.push("focused");
       group.setAttribute("class", classes.join(" "));
+      group.setAttribute("data-table", table.name);
       const clipId = `erd-clip-${String(measured.id).replace(/[^A-Za-z0-9_-]/g, "-")}`;
       const clip = document.createElementNS(svgNs, "clipPath");
       clip.setAttribute("id", clipId);
@@ -2580,11 +2583,16 @@
         frame.scrollLeft = 0;
         frame.scrollTop = 0;
       };
+      const names = [...svg.querySelectorAll(".erd-node[data-table]:not(.polymorphic)")]
+        .map((node) => node.getAttribute("data-table"))
+        .filter(Boolean)
+        .sort((a, b) => a.localeCompare(b));
       tools.append(
         toolButton("Zoom out", () => apply(scale / 1.25)),
         toolButton("Zoom in", () => apply(scale * 1.25)),
         toolButton("Fit", fit),
-        readout
+        readout,
+        erdTableFinder(names, centerErdTable)
       );
       frame.append(svg);
       wrap.append(tools, frame);
@@ -2601,6 +2609,152 @@
         frame.scrollLeft = pointX * scale - (event.clientX - rect.left);
         frame.scrollTop = pointY * scale - (event.clientY - rect.top);
       }, { passive: false });
+      let drag = null;
+      frame.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0) return;
+        drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: frame.scrollLeft, top: frame.scrollTop, moved: false };
+        frame.classList.add("panning");
+        frame.setPointerCapture(event.pointerId);
+      });
+      frame.addEventListener("pointermove", (event) => {
+        if (!drag || event.pointerId !== drag.id) return;
+        if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 3) drag.moved = true;
+        frame.scrollLeft = drag.left - (event.clientX - drag.x);
+        frame.scrollTop = drag.top - (event.clientY - drag.y);
+      });
+      const endDrag = (event) => {
+        if (!drag || !event || event.pointerId !== drag.id) return;
+        const moved = drag.moved;
+        drag = null;
+        frame.classList.remove("panning");
+        if (!moved) return;
+        frame.addEventListener("click", (click) => {
+          click.preventDefault();
+          click.stopPropagation();
+        }, { capture: true, once: true });
+      };
+      frame.addEventListener("pointerup", endDrag);
+      frame.addEventListener("pointercancel", () => {
+        drag = null;
+        frame.classList.remove("panning");
+      });
+
+      function centerErdTable(name) {
+        const node = svg.querySelector(`[data-table="${CSS.escape(name)}"]`);
+        const rect = node && node.querySelector("rect");
+        if (!rect) return;
+        const boxWidth = Number(rect.getAttribute("width")) || 1;
+        const x = Number(rect.getAttribute("x")) + boxWidth / 2;
+        const y = Number(rect.getAttribute("y")) + Number(rect.getAttribute("height") || 0) / 2;
+        const readable = (frame.clientWidth * 0.45) / boxWidth;
+        if (readable > scale) apply(Math.min(readable, 1.5));
+        frame.scrollLeft = x * scale - frame.clientWidth / 2;
+        frame.scrollTop = y * scale - frame.clientHeight / 2;
+        svg.querySelectorAll(".erd-picked").forEach((item) => item.classList.remove("erd-picked"));
+        node.classList.add("erd-picked");
+      }
+    }
+
+    function erdTableFinder(names, onPick) {
+      const label = document.createElement("label");
+      label.className = "erd-find";
+      label.append("Table");
+      const combo = document.createElement("span");
+      combo.className = "combo";
+      const input = document.createElement("input");
+      input.type = "text";
+      input.setAttribute("role", "combobox");
+      input.setAttribute("aria-autocomplete", "list");
+      input.setAttribute("aria-expanded", "false");
+      input.placeholder = "applicants";
+      input.autocomplete = "off";
+      const list = document.createElement("ul");
+      list.className = "combo-list";
+      list.setAttribute("role", "listbox");
+      list.hidden = true;
+      combo.append(input, list);
+      label.append(combo);
+      let active = -1;
+
+      function closeList() {
+        list.hidden = true;
+        list.replaceChildren();
+        input.setAttribute("aria-expanded", "false");
+        active = -1;
+      }
+
+      function render(resetActive) {
+        const needle = compactName(input.value);
+        const shown = names.filter((name) => !needle || compactName(name).includes(needle));
+        list.replaceChildren();
+        if (resetActive) active = shown.length ? 0 : -1;
+        shown.forEach((name, index) => {
+          const item = document.createElement("li");
+          item.setAttribute("role", "option");
+          item.dataset.name = name;
+          item.textContent = name;
+          item.addEventListener("mousedown", (event) => {
+            event.preventDefault();
+            choose(name);
+          });
+          list.append(item);
+        });
+        if (!shown.length) {
+          const empty = document.createElement("li");
+          empty.className = "combo-empty";
+          empty.textContent = "No matching table";
+          list.append(empty);
+          active = -1;
+        }
+        list.hidden = false;
+        input.setAttribute("aria-expanded", "true");
+        markActive();
+      }
+
+      function markActive() {
+        const items = [...list.querySelectorAll("[role=option]")];
+        items.forEach((item, index) => {
+          if (index === active) item.setAttribute("aria-selected", "true");
+          else item.removeAttribute("aria-selected");
+        });
+        if (active >= 0 && items[active]) items[active].scrollIntoView({ block: "nearest" });
+      }
+
+      function choose(name) {
+        input.value = name;
+        closeList();
+        onPick(name);
+      }
+
+      input.addEventListener("focus", () => render(true));
+      input.addEventListener("click", () => {
+        if (list.hidden) render(true);
+      });
+      input.addEventListener("input", () => render(true));
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          event.stopPropagation();
+          const wasHidden = list.hidden;
+          if (wasHidden) render(true);
+          const items = [...list.querySelectorAll("[role=option]")];
+          if (!items.length) return;
+          if (event.key === "ArrowDown") active = wasHidden ? 0 : Math.min(items.length - 1, active + 1);
+          else active = wasHidden ? items.length - 1 : Math.max(0, active - 1);
+          markActive();
+        } else if (event.key === "Enter") {
+          event.preventDefault();
+          event.stopPropagation();
+          const items = [...list.querySelectorAll("[role=option]")];
+          if (!list.hidden && items[active]) choose(items[active].dataset.name);
+        } else if (event.key === "Escape" && !list.hidden) {
+          event.preventDefault();
+          event.stopPropagation();
+          closeList();
+        }
+      });
+      input.addEventListener("blur", () => closeList());
+      return label;
     }
 
     async function downloadResult(body, requested, asked) {

@@ -157,7 +157,7 @@ def entity_diagram(root: Path, focus: str | None = None) -> dict:
 
 
 def _model_catalogue(tables: dict[str, _Table]) -> list[dict]:
-    """Every application model and the table it stores, for the list beside the diagram."""
+    """Every application model and the table it stores, for the list below the diagram."""
     rows = [
         {"model": model, "table": table.name, "path": table.path, "line": table.line}
         for table in tables.values()
