@@ -44,8 +44,7 @@ from rag.features import behaviour_text, gherkin_lines, is_drafting_request, mat
 from rag.chunker import find_blocks
 from rag.history import HistoryError, file_history
 from rag.testing import command_phrases, resolve_feature_paths, retrieve_testing
-from rag.erd import entity_diagram, rails_console
-from rag.sql_console import translate_sql
+from rag.erd import entity_diagram
 from rag.apis import supported_apis, used_apis
 from rag.web import Handler, _attach_flow_urls, _progress_view, github_blob_url, public_status, run_erd, run_features, run_flow, run_history, run_impact, run_query, run_sequence, run_supported, run_testing, run_used, start_ingest
 from rag.sequence import sequence_diagram
@@ -2276,10 +2275,6 @@ class WebTest(unittest.TestCase):
             self.assertIn("Reading the model…", page)
             self.assertIn("Leave this blank to draw every application table.", page)
             self.assertIn("Framework tables such as active_storage are left out.", page)
-            self.assertIn('id="erd-translate"', page)
-            self.assertIn("A SQL select below is translated into a console command.", page)
-            self.assertIn("A short alias such as applicants a can stand in for the table.", page)
-            self.assertIn("applicants.* or a.* lists every column of that table.", page)
             self.assertIn("function renderHistory", page)
             self.assertIn("app/helpers/application_helper.rb", page)
             self.assertIn("Step backward and Step forward move through the changes", page)
@@ -4680,194 +4675,6 @@ class ErdTest(unittest.TestCase):
         ))
         with self.assertRaises(ValueError):
             run_erd({})
-
-    def test_a_select_becomes_the_console_command(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            _write_applicant_checkout(root)
-            statement = """
-              SELECT applicants.first_name, applicants.last_name, applications.ammount_to_pay
-              FROM applicants, applications
-              WHERE applicants.id = 123
-            """
-            console = rails_console(root, statement)
-            starred = rails_console(root, """
-              SELECT a.*, b.amount_to_pay
-              FROM applicants a, applications b
-              WHERE a.id = 123
-            """)
-            repo = {
-                "id": 1,
-                "name": "hmcts/hwf-staffapp",
-                "branch": "master",
-                "commit_sha": "abc123def456",
-            }
-
-            class Conn:
-                def close(self):
-                    return None
-
-            with (
-                patch("rag.web.connect", return_value=Conn()),
-                patch("rag.web.resolve_repositories", return_value=[repo]),
-                patch("rag.web.checkout_dir", return_value=root),
-            ):
-                status, payload = run_erd({
-                    "repo": "hmcts/hwf-staffapp",
-                    "sql": statement,
-                    "translate": True,
-                })
-        self.assertEqual(console["command"], (
-            'Applicant.joins(:application).where(id: 123).pluck(:first_name, :last_name, "applications.amount_to_pay")'
-        ))
-        self.assertIn("ammount_to_pay was read as amount_to_pay", console["note"])
-        self.assertEqual(console["message"], "")
-        self.assertEqual(starred["command"], (
-            "Applicant.joins(:application).where(id: 123).pluck("
-            ':id, :application_id, :first_name, :last_name, "applications.amount_to_pay")'
-        ))
-        self.assertEqual(status, 200)
-        self.assertEqual(payload["console"]["command"], console["command"])
-        self.assertNotIn("tables", payload)
-        with self.assertRaises(ValueError):
-            run_erd({"repo": "hmcts/hwf-staffapp", "translate": True})
-
-
-class SqlConsoleTest(unittest.TestCase):
-    def catalog(self):
-        return [
-            {"name": "applicants", "models": ["Applicant"], "columns": ["application_id", "first_name", "last_name"]},
-            {"name": "applications", "models": ["Application"], "columns": ["reference", "amount_to_pay", "office_id"]},
-            {"name": "offices", "models": ["Office"], "columns": ["name"]},
-            {"name": "details", "models": ["Detail"], "columns": ["applicant_id"]},
-        ]
-
-    def associations(self):
-        return [
-            {"from": "applicants", "to": "applications", "label": "application", "inverse": "applicant"},
-            {"from": "applications", "to": "offices", "label": "office", "inverse": "applications"},
-            {"from": "details", "to": "applicants", "label": "applicant", "inverse": "detail"},
-        ]
-
-    def test_filters_and_joins_follow_the_models(self):
-        one_table = translate_sql(self.catalog(), self.associations(), "SELECT reference FROM applications WHERE id = 4")
-        self.assertEqual(one_table["command"], "Application.where(id: 4).pluck(:reference)")
-        joined = translate_sql(
-            self.catalog(),
-            self.associations(),
-            "SELECT applicants.first_name FROM applicants, applications WHERE applications.reference = 'ABC'",
-        )
-        self.assertEqual(
-            joined["command"],
-            'Applicant.joins(:application).where(applications: { reference: "ABC" }).pluck(:first_name)',
-        )
-        nested = translate_sql(
-            self.catalog(),
-            self.associations(),
-            "SELECT details.id FROM applications, details WHERE applications.id = 4",
-        )
-        self.assertEqual(nested["command"], "Application.joins(applicant: :detail).where(id: 4).pluck(\"details.id\")")
-        ordered = translate_sql(
-            self.catalog(),
-            self.associations(),
-            "SELECT * FROM applicants LEFT JOIN applications ON applicants.application_id = applications.id "
-            "WHERE applicants.last_name = 'Ada' ORDER BY applicants.last_name DESC LIMIT 10",
-        )
-        self.assertEqual(
-            ordered["command"],
-            'Applicant.left_joins(:application).where(last_name: "Ada").order("applicants.last_name DESC").limit(10)',
-        )
-
-    def test_a_statement_with_or_is_left_untranslated(self):
-        result = translate_sql(
-            self.catalog(),
-            self.associations(),
-            "SELECT first_name FROM applicants WHERE id = 1 OR id = 2",
-        )
-        self.assertEqual(result["command"], "")
-        self.assertIn("OR", result["message"])
-        missing = translate_sql(self.catalog(), [], "SELECT offices.name FROM applicants, offices WHERE applicants.id = 1")
-        self.assertEqual(missing["command"], "")
-        self.assertIn("No association joins applicants to offices", missing["message"])
-
-    def test_a_table_alias_stands_in_for_the_table(self):
-        statement = """
-          SELECT a.first_name, a.last_name, b.ammount_to_pay
-          FROM applicants a, applications b
-          WHERE applicants.id = 123
-        """
-        aliased = translate_sql(self.catalog(), self.associations(), statement)
-        self.assertEqual(aliased["command"], (
-            'Applicant.joins(:application).where(id: 123).pluck(:first_name, :last_name, "applications.amount_to_pay")'
-        ))
-        self.assertIn("ammount_to_pay was read as amount_to_pay", aliased["note"])
-        explicit = translate_sql(
-            self.catalog(),
-            self.associations(),
-            "SELECT a.first_name FROM applicants AS a INNER JOIN applications AS b "
-            "ON a.application_id = b.id WHERE a.id = 123 AND b.reference = 'ABC' ORDER BY a.last_name",
-        )
-        self.assertEqual(
-            explicit["command"],
-            'Applicant.joins(:application).where(id: 123, applications: { reference: "ABC" })'
-            '.order("applicants.last_name").pluck(:first_name)',
-        )
-        unknown = translate_sql(self.catalog(), self.associations(), "SELECT z.first_name FROM applicants a")
-        self.assertEqual(unknown["command"], "")
-        self.assertIn("No table or alias named z", unknown["message"])
-        repeated = translate_sql(
-            self.catalog(),
-            self.associations(),
-            "SELECT a.first_name FROM applicants a, applications a",
-        )
-        self.assertEqual(repeated["command"], "")
-        self.assertIn("The alias a is used for more than one table", repeated["message"])
-
-    def test_a_table_star_lists_every_column(self):
-        statement = """
-          SELECT a.*, b.amount_to_pay
-          FROM applicants a, applications b
-          WHERE a.id = 123
-        """
-        result = translate_sql(self.catalog(), self.associations(), statement)
-        self.assertEqual(result["command"], (
-            "Applicant.joins(:application).where(id: 123).pluck("
-            ':application_id, :first_name, :last_name, "applications.amount_to_pay")'
-        ))
-        other = translate_sql(
-            self.catalog(),
-            self.associations(),
-            "SELECT a.first_name, b.* FROM applicants a, applications b WHERE a.id = 123",
-        )
-        self.assertEqual(other["command"], (
-            "Applicant.joins(:application).where(id: 123).pluck("
-            ':first_name, "applications.reference", "applications.amount_to_pay", "applications.office_id")'
-        ))
-        self.assertEqual(other["message"], "")
-
-
-def _write_applicant_checkout(root: Path) -> None:
-    _write(root, "db/schema.rb", """
-      create_table "applications", force: :cascade do |t|
-        t.string "reference"
-        t.integer "amount_to_pay"
-      end
-      create_table "applicants", force: :cascade do |t|
-        t.bigint "application_id"
-        t.string "first_name"
-        t.string "last_name"
-      end
-    """)
-    _write(root, "app/models/application.rb", """
-      class Application < ActiveRecord::Base
-        has_one :applicant
-      end
-    """)
-    _write(root, "app/models/applicant.rb", """
-      class Applicant < ActiveRecord::Base
-        belongs_to :application
-      end
-    """)
 
 
 def _write_model_checkout(root: Path) -> None:
