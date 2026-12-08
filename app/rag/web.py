@@ -41,7 +41,7 @@ from rag.log import logger
 from rag.plan import retrieval_model
 from rag.search import Hit, impact, retrieve
 from rag.apis import supported_apis, used_apis
-from rag.erd import entity_diagram
+from rag.erd import entity_diagram, join_sql, table_names
 from rag.sequence import sequence_diagram
 from rag.usage import Meter, Stage
 
@@ -829,6 +829,11 @@ def run_erd(body: dict) -> tuple[int, dict]:
     if not repo:
         raise ValueError("Choose one repository")
     focus = _optional_focus(body)
+    joining = body.get("join") is True
+    left = _optional_side(body, "from")
+    right = _optional_side(body, "to")
+    if joining and (not left or not right):
+        raise ValueError("Enter two tables")
     try:
         conn = connect()
     except SystemExit as exc:
@@ -846,6 +851,25 @@ def run_erd(body: dict) -> tuple[int, dict]:
     if not root.is_dir():
         return 404, {"error": "The checkout for this repository is not on disk."}
     started = time.perf_counter()
+    if body.get("names") is True:
+        names = table_names(root)
+        meter = Meter()
+        meter.add(Stage("Read the tables", time.perf_counter() - started, note=f"{len(names)} tables."))
+        return 200, {
+            "repositories": [_scope(item)],
+            "tables": names,
+            "usage": meter.as_dict(),
+        }
+    if joining:
+        result = join_sql(root, left, right)
+        found = "1 join." if result.get("sql") else (result.get("message") or "No join.")
+        meter = Meter()
+        meter.add(Stage("Write the join", time.perf_counter() - started, note=found))
+        return 200, {
+            "repositories": [_scope(item)],
+            "join": result,
+            "usage": meter.as_dict(),
+        }
     diagram = entity_diagram(root, focus)
     _attach_erd_urls(diagram, item["name"], str(item.get("commit_sha") or ""))
     count = len(diagram.get("tables") or [])
@@ -956,6 +980,15 @@ def _optional_name(body: dict) -> str:
         return ""
     if not isinstance(value, str):
         raise ValueError("API name must be text")
+    return " ".join(value.split())[:200]
+
+
+def _optional_side(body: dict, key: str) -> str:
+    value = body.get(key, "")
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        raise ValueError("Table or model must be text")
     return " ".join(value.split())[:200]
 
 

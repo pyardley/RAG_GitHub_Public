@@ -44,7 +44,7 @@ from rag.features import behaviour_text, gherkin_lines, is_drafting_request, mat
 from rag.chunker import find_blocks
 from rag.history import HistoryError, file_history
 from rag.testing import command_phrases, resolve_feature_paths, retrieve_testing
-from rag.erd import entity_diagram
+from rag.erd import entity_diagram, join_sql
 from rag.apis import supported_apis, used_apis
 from rag.web import Handler, _attach_flow_urls, _progress_view, github_blob_url, public_status, run_erd, run_features, run_flow, run_history, run_impact, run_query, run_sequence, run_supported, run_testing, run_used, start_ingest
 from rag.sequence import sequence_diagram
@@ -2275,6 +2275,9 @@ class WebTest(unittest.TestCase):
             self.assertIn("Reading the model…", page)
             self.assertIn("Leave this blank to draw every application table.", page)
             self.assertIn("Framework tables such as active_storage are left out.", page)
+            self.assertIn('id="erd-join"', page)
+            self.assertIn('role="combobox"', page)
+            self.assertIn("From and To list the tables. The list narrows as you type.", page)
             self.assertIn("function renderHistory", page)
             self.assertIn("app/helpers/application_helper.rb", page)
             self.assertIn("Step backward and Step forward move through the changes", page)
@@ -4675,6 +4678,136 @@ class ErdTest(unittest.TestCase):
         ))
         with self.assertRaises(ValueError):
             run_erd({})
+
+    def test_two_tables_become_the_join(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_model_checkout(root)
+            direct = join_sql(root, "appeals", "Application")
+            self.assertEqual(direct["sql"], "\n".join([
+                "SELECT *",
+                "FROM appeals",
+                "INNER JOIN applications ON appeals.application_id = applications.id",
+            ]))
+            self.assertEqual(direct["message"], "")
+            reverse = join_sql(root, "users", "appeals")
+            self.assertEqual(reverse["sql"], "\n".join([
+                "SELECT *",
+                "FROM users",
+                "INNER JOIN appeals ON appeals.completed_by_id = users.id",
+            ]))
+            same = join_sql(root, "appeals", "appeals")
+            self.assertEqual(same["sql"], "")
+            self.assertIn("two different tables", same["message"])
+            missing = join_sql(root, "appeals", "people")
+            self.assertEqual(missing["sql"], "")
+            self.assertIn("No association joins appeals to people", missing["message"])
+            repo = {
+                "id": 1,
+                "name": "hmcts/hwf-staffapp",
+                "branch": "master",
+                "commit_sha": "abc123def456",
+            }
+
+            class Conn:
+                def close(self):
+                    return None
+
+            with (
+                patch("rag.web.connect", return_value=Conn()),
+                patch("rag.web.resolve_repositories", return_value=[repo]),
+                patch("rag.web.checkout_dir", return_value=root),
+            ):
+                status, payload = run_erd({
+                    "repo": "hmcts/hwf-staffapp",
+                    "from": "appeals",
+                    "to": "applications",
+                    "join": True,
+                })
+                listed_status, listed = run_erd({"repo": "hmcts/hwf-staffapp", "names": True})
+                with self.assertRaises(ValueError):
+                    run_erd({"repo": "hmcts/hwf-staffapp", "join": True})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["join"]["sql"], direct["sql"])
+        self.assertNotIn("tables", payload)
+        self.assertEqual(listed_status, 200)
+        names = {table["name"]: table["models"] for table in listed["tables"]}
+        self.assertIn("applications", names)
+        self.assertIn("Application", names["applications"])
+        self.assertIn("Person", names["people"])
+        self.assertNotIn("active_storage_blobs", names)
+        self.assertNotIn("poly:notable", names)
+        self.assertNotIn("associations", listed)
+        self.assertNotIn("join", listed)
+
+    def test_a_join_can_pass_through_another_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, "db/schema.rb", """
+              create_table "offices" do |t|
+                t.string "name"
+              end
+              create_table "jurisdictions" do |t|
+                t.string "name"
+              end
+              create_table "office_jurisdictions" do |t|
+                t.bigint "office_id"
+                t.bigint "jurisdiction_id"
+              end
+              add_foreign_key "office_jurisdictions", "offices"
+              add_foreign_key "office_jurisdictions", "jurisdictions"
+            """)
+            _write(root, "app/models/office.rb", """
+              class Office < ApplicationRecord
+                has_many :office_jurisdictions
+                has_many :jurisdictions, through: :office_jurisdictions
+              end
+            """)
+            _write(root, "app/models/jurisdiction.rb", """
+              class Jurisdiction < ApplicationRecord
+                has_many :office_jurisdictions
+              end
+            """)
+            _write(root, "app/models/office_jurisdiction.rb", """
+              class OfficeJurisdiction < ApplicationRecord
+                belongs_to :office
+                belongs_to :jurisdiction
+              end
+            """)
+            joined = join_sql(root, "Office", "jurisdictions")
+        self.assertEqual(joined["sql"], "\n".join([
+            "SELECT *",
+            "FROM offices",
+            "INNER JOIN office_jurisdictions ON office_jurisdictions.office_id = offices.id",
+            "INNER JOIN jurisdictions ON office_jurisdictions.jurisdiction_id = jurisdictions.id",
+        ]))
+        self.assertIn("passes through office_jurisdictions", joined["note"])
+
+    def test_the_conventional_foreign_key_is_used(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, "db/schema.rb", """
+              create_table "posts" do |t|
+                t.integer "author_id"
+                t.integer "user_id"
+              end
+              create_table "users" do |t|
+                t.string "name"
+              end
+            """)
+            _write(root, "app/models/post.rb", """
+              class Post < ApplicationRecord
+                belongs_to :user
+                belongs_to :author, class_name: 'User'
+              end
+            """)
+            _write(root, "app/models/user.rb", """
+              class User < ApplicationRecord
+              end
+            """)
+            joined = join_sql(root, "posts", "users")
+        self.assertIn("INNER JOIN users ON posts.user_id = users.id", joined["sql"])
+        self.assertIn("posts.author_id also points at users", joined["note"])
 
 
 def _write_model_checkout(root: Path) -> None:

@@ -64,6 +64,49 @@
     label.grow { flex: 1 1 16rem; }
     #block-wrap { margin-top: 0.75rem; }
     #block-wrap[hidden] { display: none; }
+    #erd-join-wrap { margin-top: 0.75rem; }
+    #erd-join-wrap[hidden] { display: none; }
+    #erd-join-wrap .row { margin-top: 0; }
+    .erd-join { display: grid; gap: 0.45rem; margin-bottom: 0.8rem; }
+    .erd-join pre.code { margin: 0; }
+    .combo { position: relative; display: block; }
+    .combo-list {
+      position: absolute;
+      z-index: 5;
+      top: calc(100% + 0.25rem);
+      left: 0;
+      right: 0;
+      max-height: 16rem;
+      overflow: auto;
+      margin: 0;
+      padding: 0.25rem;
+      list-style: none;
+      background: #fff;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      box-shadow: 0 8px 24px rgba(28, 25, 21, 0.12);
+    }
+    .combo-list li {
+      display: flex;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.35rem 0.55rem;
+      border-radius: 6px;
+      color: var(--ink);
+    }
+    .combo-list li[role="option"] { cursor: pointer; }
+    .combo-list li[role="option"]:hover { background: #e7f0ea; }
+    .combo-list li[aria-selected="true"] { background: var(--accent); color: var(--accent-ink); }
+    .combo-list li[aria-selected="true"] .combo-model { color: #d5e4da; }
+    .combo-name { white-space: nowrap; }
+    .combo-model {
+      color: var(--muted);
+      font-size: 0.82rem;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .combo-empty { color: var(--muted); cursor: default; }
     select, input[type="text"], input[type="number"], textarea {
       width: 100%;
       border: 1px solid var(--line);
@@ -537,6 +580,23 @@
       <label id="block-wrap" hidden>Block
         <input id="history-block" type="text" placeholder="address_lookup_access_token" autocomplete="off">
       </label>
+      <div id="erd-join-wrap" hidden>
+        <div class="row">
+          <label class="grow">From
+            <span class="combo">
+              <input id="erd-from" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="erd-from-list" placeholder="applicants" autocomplete="off">
+              <ul id="erd-from-list" class="combo-list" role="listbox" hidden></ul>
+            </span>
+          </label>
+          <label class="grow">To
+            <span class="combo">
+              <input id="erd-to" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="erd-to-list" placeholder="offices" autocomplete="off">
+              <ul id="erd-to-list" class="combo-list" role="listbox" hidden></ul>
+            </span>
+          </label>
+          <button type="button" id="erd-join">Join</button>
+        </div>
+      </div>
       <p class="hint" id="prompt-hint">Ask in your own words, or quote text to match it exactly. Inside quotes, [0-9]* matches any amount. under /features limits the directory. Ignore /features/support leaves that folder out. Index chooses the text model, the code model, or both.</p>
       <div class="row" id="flow-open-row" hidden>
         <label class="grow" id="flow-site-wrap">Test site
@@ -620,7 +680,7 @@
         button: "Show",
         answer: false,
         k: false,
-        hint: "Leave this blank to draw every application table. A name such as Application or online_applications draws that table and the tables it joins. A box opens the model on the indexed commit, or db/schema.rb when the table has no model. Framework tables such as active_storage are left out. A star on a line is many and a 1 is one. A dashed line is polymorphic or goes through another table."
+        hint: "Leave this blank to draw every application table. A name such as Application or online_applications draws that table and the tables it joins. A box opens the model on the indexed commit, or db/schema.rb when the table has no model. Framework tables such as active_storage are left out. A star on a line is many and a 1 is one. A dashed line is polymorphic or goes through another table. From and To list the tables. The list narrows as you type. The join goes through other tables when there is no direct foreign key."
       },
       supported: {
         label: "API name",
@@ -691,6 +751,9 @@
       tabs[nextIndex].focus();
     });
     document.querySelector("#ask").addEventListener("submit", onAsk);
+    document.querySelector("#erd-join").addEventListener("click", joinTables);
+    wireCombo("#erd-from", "#erd-from-list");
+    wireCombo("#erd-to", "#erd-to-list");
     document.querySelector("#search-index").addEventListener("change", pairFusionWithIndex);
     document.querySelector("#index-form").addEventListener("submit", onIndex);
     document.querySelector("#remove-index").addEventListener("click", onRemove);
@@ -707,6 +770,11 @@
         restoreFlowLinks();
         applyFlowLinks(panels.flow);
       }
+      erdTables = [];
+      erdTablesRepo = "";
+      document.querySelector("#erd-from").value = "";
+      document.querySelector("#erd-to").value = "";
+      if (mode === "erd") loadErdTables();
     });
     document.querySelector("#index-repo").addEventListener("input", () => {
       clearTimeout(branchTimer);
@@ -1100,6 +1168,8 @@
       document.querySelector("#fusion-wrap").hidden = !retrieval;
       document.querySelector("#prompt-label").hidden = spec.prompt === false;
       document.querySelector("#block-wrap").hidden = next !== "history";
+      document.querySelector("#erd-join-wrap").hidden = next !== "erd";
+      if (next === "erd") loadErdTables();
       document.querySelector("#flow-open-row").hidden = next !== "flow";
       if (next === "flow") restoreFlowLinks();
       const hint = document.querySelector("#prompt-hint");
@@ -1785,6 +1855,236 @@
         list.append(item);
       }
       return list;
+    }
+
+    let erdTables = [];
+    let erdTablesRepo = "";
+    let erdTableLoad = 0;
+
+    function compactName(value) {
+      return String(value || "").toLowerCase().replace(/[\s_]/g, "");
+    }
+
+    function tableMatches(query, table) {
+      const needle = compactName(query);
+      if (!needle) return true;
+      const fields = [table.name, ...(table.models || [])];
+      return fields.some((field) => compactName(field).includes(needle));
+    }
+
+    async function loadErdTables() {
+      const repo = repoSelect.value;
+      if (!repo) {
+        erdTables = [];
+        erdTablesRepo = "";
+        return;
+      }
+      if (erdTablesRepo === repo) return;
+      const ticket = ++erdTableLoad;
+      try {
+        const response = await fetch("/api/erd", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ repo, names: true })
+        });
+        const body = await response.json();
+        if (ticket !== erdTableLoad || repoSelect.value !== repo) return;
+        if (!response.ok) {
+          erdTables = [];
+          erdTablesRepo = "";
+          return;
+        }
+        erdTables = body.tables || [];
+        erdTablesRepo = repo;
+      } catch (error) {
+        if (ticket !== erdTableLoad) return;
+        erdTables = [];
+        erdTablesRepo = "";
+      }
+    }
+
+    function wireCombo(inputId, listId) {
+      const input = document.querySelector(inputId);
+      const list = document.querySelector(listId);
+      let active = -1;
+
+      function closeList() {
+        list.hidden = true;
+        list.replaceChildren();
+        input.setAttribute("aria-expanded", "false");
+        input.removeAttribute("aria-activedescendant");
+        active = -1;
+      }
+
+      function emptyLabel() {
+        if (!repoSelect.value) return "Choose a repository";
+        if (erdTablesRepo !== repoSelect.value) return "Reading the tables…";
+        if (!erdTables.length) return "No tables loaded";
+        return "No matching table";
+      }
+
+      function markActive() {
+        const items = [...list.querySelectorAll("[role=option]")];
+        items.forEach((item, index) => {
+          if (index === active) item.setAttribute("aria-selected", "true");
+          else item.removeAttribute("aria-selected");
+        });
+        if (active >= 0 && items[active]) {
+          input.setAttribute("aria-activedescendant", items[active].id);
+          items[active].scrollIntoView({ block: "nearest" });
+        } else {
+          input.removeAttribute("aria-activedescendant");
+        }
+      }
+
+      function render(resetActive) {
+        const query = input.value.trim();
+        const shown = erdTables.filter((table) => tableMatches(query, table));
+        list.replaceChildren();
+        if (resetActive) active = shown.length ? 0 : -1;
+        shown.forEach((table, index) => {
+          const item = document.createElement("li");
+          item.setAttribute("role", "option");
+          item.id = `${list.id}-${index}`;
+          item.dataset.name = table.name;
+          const title = document.createElement("span");
+          title.className = "combo-name";
+          title.textContent = table.name;
+          item.append(title);
+          const models = (table.models || []).filter((name) => compactName(name) !== compactName(table.name));
+          if (models.length) {
+            const sub = document.createElement("span");
+            sub.className = "combo-model";
+            sub.textContent = models.join(", ");
+            item.append(sub);
+          }
+          item.addEventListener("mousedown", (event) => {
+            event.preventDefault();
+            choose(table.name);
+          });
+          list.append(item);
+        });
+        if (!shown.length) {
+          const empty = document.createElement("li");
+          empty.className = "combo-empty";
+          empty.textContent = emptyLabel();
+          list.append(empty);
+          active = -1;
+        }
+        list.hidden = false;
+        input.setAttribute("aria-expanded", "true");
+        markActive();
+      }
+
+      function choose(name) {
+        input.value = name;
+        closeList();
+      }
+
+      input.addEventListener("focus", async () => {
+        await loadErdTables();
+        if (document.activeElement !== input) return;
+        render(true);
+      });
+      input.addEventListener("click", () => {
+        if (list.hidden) render(true);
+      });
+      input.addEventListener("input", () => {
+        render(true);
+      });
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          event.stopPropagation();
+          const wasHidden = list.hidden;
+          if (wasHidden) render(true);
+          const items = [...list.querySelectorAll("[role=option]")];
+          if (!items.length) return;
+          if (event.key === "ArrowDown") active = wasHidden ? 0 : Math.min(items.length - 1, active + 1);
+          else active = wasHidden ? items.length - 1 : Math.max(0, active - 1);
+          markActive();
+        } else if (event.key === "Enter") {
+          event.preventDefault();
+          event.stopPropagation();
+          const items = [...list.querySelectorAll("[role=option]")];
+          if (!list.hidden && items[active] && input.value.trim() !== items[active].dataset.name) {
+            choose(items[active].dataset.name);
+            return;
+          }
+          closeList();
+          joinTables();
+        } else if (event.key === "Escape" && !list.hidden) {
+          event.preventDefault();
+          event.stopPropagation();
+          closeList();
+        }
+      });
+      input.addEventListener("blur", () => {
+        closeList();
+      });
+    }
+
+    async function joinTables() {
+      const from = document.querySelector("#erd-from").value.trim();
+      const to = document.querySelector("#erd-to").value.trim();
+      if (!repoSelect.value) {
+        setTabStatus("erd", "Choose one repository", true);
+        return;
+      }
+      if (!from || !to) {
+        setTabStatus("erd", "Enter two tables", true);
+        return;
+      }
+      const button = document.querySelector("#erd-join");
+      button.disabled = true;
+      setTabStatus("erd", "Writing the join…");
+      try {
+        const response = await fetch("/api/erd", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ repo: repoSelect.value, from, to, join: true })
+        });
+        const body = await response.json();
+        if (!response.ok) {
+          setTabStatus("erd", body.error || "The request failed", true);
+          return;
+        }
+        showErdJoin(body.join || {});
+        setTabStatus("erd", "");
+      } catch (error) {
+        setTabStatus("erd", "The request failed before a response arrived", true);
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    function showErdJoin(result) {
+      const panel = panels.erd;
+      let block = panel.querySelector(".erd-join");
+      if (!block) {
+        block = document.createElement("div");
+        block.className = "erd-join";
+        panel.prepend(block);
+      }
+      block.replaceChildren();
+      if (result.message) {
+        const message = document.createElement("p");
+        message.className = "empty";
+        message.textContent = result.message;
+        block.append(message);
+      }
+      if (result.sql) {
+        const pre = document.createElement("pre");
+        pre.className = "code";
+        pre.textContent = result.sql;
+        block.append(pre);
+      }
+      if (result.note) {
+        const note = document.createElement("p");
+        note.className = "scope";
+        note.textContent = result.note;
+        block.append(note);
+      }
     }
 
     async function renderErd(body) {

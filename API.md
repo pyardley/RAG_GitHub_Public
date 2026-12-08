@@ -595,7 +595,11 @@ The ActiveRecord tables and the associations that stay in the database. A flow c
 
 Framework tables such as `active_storage`, `action_text`, `schema_migrations`, and `ar_internal_metadata` are left out. A `belongs_to` whose table is not in the checkout is counted in `note` and is not drawn. `message` is set when `focus` names nothing. `table_count` is the number of application tables before a focus is applied.
 
-400 when the repository is missing or the focus is not text. 404 when the checkout is not on disk.
+`join: true` with `from` and `to` returns `join` instead of the diagram. `join.sql` is `SELECT *` plus an `INNER JOIN` for each foreign key between the two tables. When the tables are not directly linked, the statement joins the tables in between. `join.note` names those tables, an optional foreign key, and another foreign key that was not used. `join.message` is set when a name matches nothing, the two names are the same table, or no association connects them.
+
+`names: true` returns `tables` instead of the diagram. Each entry has `name` and `models`. Polymorphic names are left out. The page uses this list for the From and To fields, and narrows it as you type.
+
+400 when the repository is missing, a name is not text, or `join` is set without both tables. 404 when the checkout is not on disk.
 
 ## POST /api/supported
 

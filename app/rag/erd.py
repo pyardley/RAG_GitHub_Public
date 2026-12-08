@@ -125,16 +125,8 @@ class _Edge:
 
 def entity_diagram(root: Path, focus: str | None = None) -> dict:
     """Tables and associations in one checkout. ``focus`` keeps one table and its neighbours."""
-    schema_path = root / "db" / "schema.rb"
-    schema_text = ""
-    if schema_path.is_file() and schema_path.stat().st_size <= 1_000_000:
-        schema_text = schema_path.read_text(encoding="utf-8", errors="replace")
-    tables = _parse_schema(schema_text, "db/schema.rb") if schema_text else {}
-    models = _parse_models(root)
-    _attach_models(tables, models)
-    edges, unresolved = _associations(tables, models, "db/schema.rb")
-    _mark_references(tables, edges)
-    note = _note(bool(schema_text), bool(tables), unresolved)
+    tables, edges, unresolved, has_schema = _load(root)
+    note = _note(has_schema, bool(tables), unresolved)
     asked = " ".join((focus or "").split())
     chosen = _match_focus(asked, tables) if asked else ""
     total = len(tables)
@@ -160,6 +152,152 @@ def entity_diagram(root: Path, focus: str | None = None) -> dict:
         "focus": chosen,
         "table_count": total,
     }
+
+
+def table_names(root: Path) -> list[dict]:
+    """Application tables for the From and To lists, with their model names."""
+    tables, _, _, _ = _load(root)
+    names = [
+        {"name": table.name, "models": list(table.models)}
+        for table in tables.values()
+        if not table.polymorphic
+    ]
+    names.sort(key=lambda item: item["name"])
+    return names
+
+
+def join_sql(root: Path, left: str, right: str) -> dict:
+    """``SELECT *`` with the foreign-key joins between two tables, through others when needed."""
+    tables, edges, _, _ = _load(root)
+    start = _match_focus(left, tables)
+    finish = _match_focus(right, tables)
+    if not start:
+        return {"sql": "", "note": "", "message": f"No table or model named {left}."}
+    if not finish:
+        return {"sql": "", "note": "", "message": f"No table or model named {right}."}
+    if start == finish:
+        return {"sql": "", "note": "", "message": "Choose two different tables."}
+    steps = _join_steps(start, finish, tables, edges)
+    if steps is None:
+        return {"sql": "", "note": "", "message": f"No association joins {start} to {finish}."}
+    return {"sql": _render_join(start, steps), "note": _join_note(steps), "message": ""}
+
+
+def _load(root: Path) -> tuple[dict[str, _Table], list[_Edge], int, bool]:
+    schema_path = root / "db" / "schema.rb"
+    schema_text = ""
+    if schema_path.is_file() and schema_path.stat().st_size <= 1_000_000:
+        schema_text = schema_path.read_text(encoding="utf-8", errors="replace")
+    tables = _parse_schema(schema_text, "db/schema.rb") if schema_text else {}
+    models = _parse_models(root)
+    _attach_models(tables, models)
+    edges, unresolved = _associations(tables, models, "db/schema.rb")
+    _mark_references(tables, edges)
+    return tables, edges, unresolved, bool(schema_text)
+
+
+def _join_steps(start: str, finish: str, tables: dict[str, _Table], edges: list[_Edge]) -> list[tuple] | None:
+    hops: dict[str, list[tuple]] = {}
+    for edge in edges:
+        if edge.kind not in {"many", "one"} or not edge.column:
+            continue
+        if edge.source not in tables or edge.target not in tables:
+            continue
+        spec = (
+            edge.source,
+            edge.column,
+            edge.target,
+            _primary_key(tables[edge.target]),
+            edge.optional,
+        )
+        hops.setdefault(edge.source, []).append((edge.target, spec))
+        hops.setdefault(edge.target, []).append((edge.source, spec))
+    grouped: dict[str, dict[str, list[tuple]]] = {}
+    for origin, links in hops.items():
+        by_arrival: dict[str, list[tuple]] = {}
+        for arrival, spec in links:
+            by_arrival.setdefault(arrival, []).append(spec)
+        grouped[origin] = by_arrival
+    seen = {start}
+    previous: dict[str, tuple] = {}
+    queue = [start]
+    while queue:
+        current = queue.pop(0)
+        neighbours = []
+        for arrival, specs in grouped.get(current, {}).items():
+            chosen, alternatives = _prefer_foreign_key(specs)
+            neighbours.append((arrival, chosen, alternatives))
+        neighbours.sort(key=lambda item: (item[1][1] != f"{_singularize(item[1][2])}_id", item[0], item[1][1]))
+        for arrival, chosen, alternatives in neighbours:
+            if arrival in seen:
+                continue
+            seen.add(arrival)
+            previous[arrival] = (current, chosen, alternatives)
+            if arrival == finish:
+                queue = []
+                break
+            queue.append(arrival)
+    if finish not in previous:
+        return None
+    steps = []
+    cursor = finish
+    while cursor != start:
+        origin, chosen, alternatives = previous[cursor]
+        steps.append((cursor, chosen, alternatives))
+        cursor = origin
+    steps.reverse()
+    return steps
+
+
+def _prefer_foreign_key(specs: list[tuple]) -> tuple[tuple, list[tuple]]:
+    def rank(spec: tuple) -> tuple:
+        conventional = f"{_singularize(spec[2])}_id"
+        return (0 if spec[1] == conventional else 1, spec[1])
+
+    ordered = sorted(specs, key=rank)
+    chosen = ordered[0]
+    alternatives = [spec for spec in ordered[1:] if spec[1] != chosen[1]]
+    return chosen, alternatives
+
+
+def _primary_key(table: _Table) -> str:
+    for column in table.columns:
+        if column.primary:
+            return column.name
+    return "id"
+
+
+def _render_join(start: str, steps: list[tuple]) -> str:
+    lines = ["SELECT *", f"FROM {_sql_name(start)}"]
+    for _arrival, spec, _alternatives in steps:
+        fk_table, fk_column, pk_table, pk, _optional = spec
+        lines.append(
+            "INNER JOIN "
+            f"{_sql_name(_arrival)} ON {_sql_name(fk_table)}.{_sql_name(fk_column)} = {_sql_name(pk_table)}.{_sql_name(pk)}"
+        )
+    return "\n".join(lines)
+
+
+def _join_note(steps: list[tuple]) -> str:
+    notes: list[str] = []
+    between = [arrival for arrival, _spec, _alternatives in steps[:-1]]
+    if len(between) == 1:
+        notes.append(f"The join passes through {between[0]}.")
+    elif between:
+        notes.append(f"The join passes through {', '.join(between)}.")
+    for _arrival, spec, alternatives in steps:
+        fk_table, fk_column, pk_table, _pk, optional = spec
+        if optional:
+            notes.append(f"{fk_table}.{fk_column} is optional.")
+        for other in alternatives:
+            notes.append(f"{fk_table}.{fk_column} was used. {other[0]}.{other[1]} also points at {pk_table}.")
+    return " ".join(notes)
+
+
+def _sql_name(name: str) -> str:
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+        return name
+    return '"' + name.replace('"', '""') + '"'
 
 
 def _present(table: _Table, focused_view: bool, chosen: str) -> dict:
