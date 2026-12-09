@@ -45,6 +45,7 @@ A written answer waits on the language model. With Ollama that wait can run to `
 - [POST /api/flow](#post-apiflow)
 - [POST /api/sequence](#post-apisequence)
 - [POST /api/erd](#post-apierd)
+- [POST /api/model](#post-apimodel)
 - [POST /api/supported](#post-apisupported)
 - [POST /api/used](#post-apiused)
 - [POST /api/history](#post-apihistory)
@@ -602,6 +603,55 @@ Framework tables such as `active_storage`, `action_text`, `schema_migrations`, a
 `models` lists every application model and the table it stores, whether or not the diagram is focused. Each entry has `model`, `table`, `path`, and `line`. A form object that reuses a model name does not replace the ActiveRecord class.
 
 400 when the repository is missing, a name is not text, or `join` is set without both tables. 404 when the checkout is not on disk.
+
+## POST /api/model
+
+Columns from `db/schema.rb`. The page calls this from the Data Model tab. A name matches any column that contains it, so `children` finds `applications.children` and `applications.children_age_band`. A type matches the schema type. `timestamp` matches `datetime`, which is how schema.rb writes a timestamp.
+
+```json
+{
+  "repo": "hmcts/hwf-staffapp",
+  "query": "children"
+}
+```
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `repo` | yes | One indexed repository. |
+| `query` | no | Part of a column name, or a type such as `integer` or `timestamp`. Omit it and the result asks for one. |
+
+```json
+{
+  "repositories": [],
+  "columns": [
+    {
+      "table": "applications",
+      "column": "children",
+      "type": "integer",
+      "path": "db/schema.rb",
+      "line": 101,
+      "url": "https://github.com/hmcts/hwf-staffapp/blob/abc123def456/db/schema.rb#L101"
+    },
+    {
+      "table": "applications",
+      "column": "children_age_band",
+      "type": "text",
+      "path": "db/schema.rb",
+      "line": 102,
+      "url": "https://github.com/hmcts/hwf-staffapp/blob/abc123def456/db/schema.rb#L102"
+    }
+  ],
+  "query": "children",
+  "count": 2,
+  "message": "",
+  "note": "Columns come from db/schema.rb. Framework tables are left out.",
+  "usage": {}
+}
+```
+
+`columns` is every match. An exact column name comes before a name that only contains the query, and a type match comes after those. `url` opens that line of `db/schema.rb` on the indexed commit. Framework tables such as `active_storage` are left out. `message` is set when `query` is blank or nothing matches. `note` says when `timestamp` was read as `datetime`.
+
+400 when the repository is missing or `query` is not text. 404 when the checkout is not on disk.
 
 ## POST /api/supported
 

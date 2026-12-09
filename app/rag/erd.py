@@ -53,6 +53,8 @@ class _Column:
     primary: bool = False
     null: bool = True
     references: str = ""
+    line: int = 0
+    path: str = ""
 
     def as_dict(self) -> dict:
         payload = {
@@ -178,6 +180,66 @@ def table_names(root: Path) -> list[dict]:
     ]
     names.sort(key=lambda item: item["name"])
     return names
+
+
+# schema.rb writes a timestamp column as datetime.
+_TYPE_ALIASES = {
+    "timestamp": "datetime",
+    "timestamps": "datetime",
+    "timestamptz": "datetime",
+}
+
+
+def search_columns(root: Path, query: str) -> dict:
+    """Columns whose name contains ``query``, or whose type is ``query``.
+
+    A name matches a part of the column, so children finds children and
+    children_age_band. A type matches the schema type. timestamp matches
+    datetime, which is how schema.rb writes a timestamp.
+    """
+    asked = " ".join((query or "").split())
+    tables, _, _, has_schema = _load(root)
+    note = _column_note(has_schema)
+    if not asked:
+        return {
+            "columns": [],
+            "query": "",
+            "count": 0,
+            "message": "Type part of a column name, or a type such as integer or timestamp.",
+            "note": note,
+        }
+    needle = _search_key(asked)
+    alias = _TYPE_ALIASES.get(needle, "")
+    if alias:
+        note = f"{asked} matches {alias} columns, which is how schema.rb writes a timestamp. {note}"
+    ranked: list[tuple] = []
+    for table in tables.values():
+        if table.polymorphic:
+            continue
+        for column in table.columns:
+            name_key = _search_key(column.name)
+            name_hit = bool(needle) and needle in name_key
+            type_hit = _search_key(column.type_name) == needle or (bool(alias) and column.type_name == alias)
+            if not name_hit and not type_hit:
+                continue
+            rank = 0 if name_key == needle else 1 if name_hit else 2
+            ranked.append((rank, table.name, column.name, {
+                "table": table.name,
+                "column": column.name,
+                "type": column.type_name,
+                "path": column.path or table.path,
+                "line": column.line or table.line or 1,
+            }))
+    ranked.sort()
+    columns = [item[3] for item in ranked]
+    message = "" if columns else f"No column or type matches {asked}."
+    return {
+        "columns": columns,
+        "query": asked,
+        "count": len(columns),
+        "message": message,
+        "note": note,
+    }
 
 
 def join_sql(root: Path, left: str, right: str) -> dict:
@@ -384,6 +446,16 @@ def _compact(value: str) -> str:
     return value.lower().replace("_", "")
 
 
+def _search_key(value: str) -> str:
+    return value.lower().replace("_", "").replace(" ", "")
+
+
+def _column_note(has_schema: bool) -> str:
+    if not has_schema:
+        return "No db/schema.rb was found, so there are no columns to search."
+    return "Columns come from db/schema.rb. Framework tables are left out."
+
+
 def _focus(tables: dict[str, _Table], edges: list[_Edge], chosen: str) -> tuple[dict[str, _Table], list[_Edge]]:
     keep = {chosen}
     models = set(tables[chosen].models)
@@ -418,7 +490,7 @@ def _parse_schema(text: str, path: str) -> dict[str, _Table]:
             current = _Table(name=name, path=path, line=number)
             primary = _implicit_primary_key(match.group("opts"))
             if primary is not None:
-                current.columns.append(_Column(primary[0], primary[1], primary=True, null=False))
+                current.columns.append(_Column(primary[0], primary[1], primary=True, null=False, line=number, path=path))
             continue
         if line == "end":
             if current.name != "__skip__":
@@ -437,6 +509,8 @@ def _parse_schema(text: str, path: str) -> dict[str, _Table]:
             name,
             column.group("type"),
             null="null: false" not in line,
+            line=number,
+            path=path,
         ))
     return tables
 
@@ -463,7 +537,7 @@ def _add_foreign_key(tables: dict[str, _Table], match: re.Match[str], path: str,
         if item.name == column:
             item.references = target
             return
-    tables[source].columns.append(_Column(column, "bigint", null=True, references=target))
+    tables[source].columns.append(_Column(column, "bigint", null=True, references=target, line=line, path=path))
     # The foreign key is declared, even when the column line was not recognised.
     _ = (path, line)
 

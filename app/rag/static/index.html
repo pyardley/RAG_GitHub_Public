@@ -150,6 +150,9 @@
       gap: 0.2rem;
       margin: 0;
       padding: 0 0.55rem;
+      overflow-x: auto;
+      overflow-y: hidden;
+      scrollbar-width: thin;
     }
     .modes button {
       flex: 0 0 auto;
@@ -161,7 +164,7 @@
       color: var(--muted);
       font: inherit;
       font-weight: 500;
-      padding: 0.5rem 0.9rem 0.55rem;
+      padding: 0.5rem 0.7rem 0.55rem;
       margin-bottom: -1px;
       cursor: pointer;
       white-space: nowrap;
@@ -372,6 +375,20 @@
       font: 0.78rem/1.4 ui-monospace, "Cascadia Code", "SF Mono", Consolas, monospace;
       text-align: right;
     }
+    .column-results { width: 100%; border-collapse: collapse; margin-top: 0.35rem; }
+    .column-results th, .column-results td {
+      text-align: left;
+      padding: 0.35rem 0.55rem;
+      border-bottom: 1px solid var(--line);
+      vertical-align: baseline;
+    }
+    .column-results th { color: var(--muted); font-size: 0.78rem; font-weight: 650; }
+    .column-results td:first-child {
+      font: 0.9rem/1.4 ui-monospace, "Cascadia Code", "SF Mono", Consolas, monospace;
+    }
+    .column-results a { color: var(--accent); text-decoration: none; }
+    .column-results a:hover { text-decoration: underline; }
+    .column-results .column-type { color: var(--ink); }
     .erd-model-empty { color: var(--muted); border-top: 0; }
     .erd-frame { height: 70vh; }
     .erd-frame a { cursor: grab; }
@@ -621,6 +638,7 @@
       <button type="button" role="tab" id="tab-testing" aria-controls="ask" data-mode="testing" aria-selected="false" tabindex="-1">Testing</button>
       <button type="button" role="tab" id="tab-history" aria-controls="ask" data-mode="history" aria-selected="false" tabindex="-1">History</button>
       <button type="button" role="tab" id="tab-erd" aria-controls="ask" data-mode="erd" aria-selected="false" tabindex="-1">ERD</button>
+      <button type="button" role="tab" id="tab-model" aria-controls="ask" data-mode="model" aria-selected="false" tabindex="-1">Data Model</button>
       <button type="button" role="tab" id="tab-supported" aria-controls="ask" data-mode="supported" aria-selected="false" tabindex="-1">APIs supported</button>
       <button type="button" role="tab" id="tab-used" aria-controls="ask" data-mode="used" aria-selected="false" tabindex="-1">APIs used</button>
     </nav>
@@ -734,6 +752,14 @@
         k: false,
         hint: "Leave this blank to draw every application table. A name such as Application or online_applications draws that table and the tables it joins. A box opens the model on the indexed commit, or db/schema.rb when the table has no model. Framework tables such as active_storage are left out. A star on a line is many and a 1 is one. A dashed line is polymorphic or goes through another table. From and To list the tables. The list narrows as you type. The join goes through other tables when there is no direct foreign key. A list below the diagram names each model and the table it stores. Drag the diagram to move it. Table centres the diagram on the table you choose."
       },
+      model: {
+        label: "Column or type",
+        placeholder: "children",
+        button: "Search",
+        answer: false,
+        k: false,
+        hint: "Type part of a column name, such as children, or a type such as integer, text, or timestamp. A timestamp search lists datetime columns, which is how schema.rb writes a timestamp. Framework tables such as active_storage are left out. A column opens that line of db/schema.rb on the indexed commit."
+      },
       supported: {
         label: "API name",
         placeholder: "submissions",
@@ -751,7 +777,7 @@
         hint: "Leave this blank to list the APIs this application calls. A name such as benefit_checks or fees/lookup shows the request and the payload."
       }
     };
-    const prompts = { query: "", impact: "", search: "", flow: "", features: "", testing: "", history: "", erd: "", supported: "", used: "" };
+    const prompts = { query: "", impact: "", search: "", flow: "", features: "", testing: "", history: "", erd: "", model: "", supported: "", used: "" };
     const queryHint = document.querySelector("#prompt-hint").textContent;
     let mode = "query";
     let historyStop = () => {};
@@ -1225,7 +1251,7 @@
       document.querySelector("#flow-open-row").hidden = next !== "flow";
       if (next === "flow") restoreFlowLinks();
       const hint = document.querySelector("#prompt-hint");
-      hint.hidden = next !== "query" && next !== "flow" && next !== "features" && next !== "testing" && next !== "history" && next !== "erd" && next !== "supported" && next !== "used";
+      hint.hidden = next !== "query" && next !== "flow" && next !== "features" && next !== "testing" && next !== "history" && next !== "erd" && next !== "model" && next !== "supported" && next !== "used";
       hint.textContent = next === "query" ? queryHint : spec.hint;
       document.querySelector("#answer-wrap").hidden = !spec.answer;
       document.querySelectorAll(".modes button").forEach((button) => {
@@ -1633,7 +1659,7 @@
       go.disabled = true;
       if (requested === "history") stopHistory();
       panel.replaceChildren();
-      if ((requested === "history" || requested === "erd" || requested === "supported" || requested === "used") && !repoSelect.value) {
+      if ((requested === "history" || requested === "erd" || requested === "model" || requested === "supported" || requested === "used") && !repoSelect.value) {
         setTabStatus(requested, "Choose one repository", true);
         go.disabled = false;
         return;
@@ -1645,7 +1671,9 @@
           ? (historyBlock ? "Reading the history of that block…" : "Reading the history of that file…")
           : requested === "erd"
             ? "Reading the model…"
-            : requested === "supported" || requested === "used"
+            : requested === "model"
+              ? "Searching the columns…"
+              : requested === "supported" || requested === "used"
               ? "Reading the APIs…"
               : spec.answer && document.querySelector("#answer").checked ? "Searching and writing an answer…" : "Searching the index…");
       const payload = { repo: repoSelect.value };
@@ -1656,6 +1684,7 @@
       }
       else if (requested === "flow") payload.start = asked.trim();
       else if (requested === "erd") payload.focus = asked.trim();
+      else if (requested === "model") payload.query = asked.trim();
       else if (requested === "supported" || requested === "used") payload.name = asked.trim();
       else if (requested === "features" || requested === "testing") {
         payload.question = asked;
@@ -1723,6 +1752,10 @@
       }
       if (requested === "erd") {
         output.erdDrawing = renderErd(body);
+        return;
+      }
+      if (requested === "model") {
+        renderColumns(body);
         return;
       }
       if (requested === "supported" || requested === "used") {
@@ -1822,6 +1855,61 @@
     // first paint, so the copy waits for the drawing that is on screen. The
     // layout programs travel inside the file, because opening it does not have
     // the application. Save static chart is the same drawing with no script.
+    function renderColumns(body) {
+      if (body.message) {
+        const message = document.createElement("p");
+        message.className = "scope";
+        message.textContent = body.message;
+        output.append(message);
+      }
+      if (body.note) {
+        const note = document.createElement("p");
+        note.className = "scope";
+        note.textContent = body.note;
+        output.append(note);
+      }
+      const columns = body.columns || [];
+      if (!columns.length) return;
+      const count = document.createElement("p");
+      count.className = "scope";
+      count.textContent = columns.length === 1 ? "1 column." : `${columns.length} columns.`;
+      output.append(count);
+      const table = document.createElement("table");
+      table.className = "column-results";
+      const head = document.createElement("thead");
+      const headRow = document.createElement("tr");
+      for (const label of ["Column", "Type"]) {
+        const cell = document.createElement("th");
+        cell.scope = "col";
+        cell.textContent = label;
+        headRow.append(cell);
+      }
+      head.append(headRow);
+      const rows = document.createElement("tbody");
+      for (const column of columns) {
+        const row = document.createElement("tr");
+        const name = document.createElement("td");
+        const label = `${column.table}.${column.column}`;
+        if (column.url) {
+          const link = document.createElement("a");
+          link.href = column.url;
+          link.target = "_blank";
+          link.rel = "noreferrer";
+          link.textContent = label;
+          name.append(link);
+        } else {
+          name.textContent = label;
+        }
+        const type = document.createElement("td");
+        type.className = "column-type";
+        type.textContent = column.type || "";
+        row.append(name, type);
+        rows.append(row);
+      }
+      table.append(head, rows);
+      output.append(table);
+    }
+
     function renderApis(body) {
       if (body.message) {
         const message = document.createElement("p");
@@ -3035,8 +3123,8 @@
     }
 
     function savedBanner(saved) {
-      const titles = { impact: "Impact", search: "Search", query: "Query", flow: "Flow" };
-      const labels = { impact: "Target", search: "Search", query: "Question", flow: "Repository" };
+      const titles = { impact: "Impact", search: "Search", query: "Query", flow: "Flow", model: "Data Model" };
+      const labels = { impact: "Target", search: "Search", query: "Question", flow: "Repository", model: "Column or type" };
       const box = document.createElement("header");
       box.className = "saved-banner";
       const heading = document.createElement("h1");

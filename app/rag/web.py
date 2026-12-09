@@ -41,7 +41,7 @@ from rag.log import logger
 from rag.plan import retrieval_model
 from rag.search import Hit, impact, retrieve
 from rag.apis import supported_apis, used_apis
-from rag.erd import entity_diagram, join_sql, table_names
+from rag.erd import entity_diagram, join_sql, search_columns, table_names
 from rag.sequence import sequence_diagram
 from rag.usage import Meter, Stage
 
@@ -130,6 +130,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/flow": run_flow,
             "/api/sequence": run_sequence,
             "/api/erd": run_erd,
+            "/api/model": run_model,
             "/api/supported": run_supported,
             "/api/used": run_used,
             "/api/features": run_features,
@@ -888,6 +889,57 @@ def run_erd(body: dict) -> tuple[int, dict]:
     }
 
 
+def run_model(body: dict) -> tuple[int, dict]:
+    """Columns in one repository whose name or type matches the query."""
+    repo = _optional_repo(body)
+    if not repo:
+        raise ValueError("Choose one repository")
+    query = _optional_query(body)
+    try:
+        conn = connect()
+    except SystemExit as exc:
+        return 503, {"error": _failure_text(exc)}
+    try:
+        repositories = resolve_repositories(conn, repo)
+    except SystemExit as exc:
+        return 400, {"error": _failure_text(exc)}
+    finally:
+        conn.close()
+    if len(repositories) != 1:
+        raise ValueError("Choose one repository")
+    item = repositories[0]
+    root = checkout_dir(item["name"])
+    if not root.is_dir():
+        return 404, {"error": "The checkout for this repository is not on disk."}
+    started = time.perf_counter()
+    found = search_columns(root, query)
+    _attach_column_urls(found, item["name"], str(item.get("commit_sha") or ""))
+    count = len(found.get("columns") or [])
+    if found.get("message") and not count:
+        summary = found["message"]
+    elif count == 1:
+        summary = "1 column."
+    else:
+        summary = f"{count} columns."
+    meter = Meter()
+    meter.add(Stage("Search the columns", time.perf_counter() - started, note=summary))
+    return 200, {
+        "repositories": [_scope(item)],
+        **found,
+        "usage": meter.as_dict(),
+    }
+
+
+def _attach_column_urls(result: dict, repo: str, commit_sha: str) -> None:
+    for column in result.get("columns") or []:
+        if not isinstance(column, dict) or not column.get("path"):
+            continue
+        line = int(column.get("line") or 1)
+        url = github_blob_url(repo, commit_sha, str(column["path"]), line, line)
+        if url:
+            column["url"] = url
+
+
 def _attach_erd_urls(diagram: dict, repo: str, commit_sha: str) -> None:
     for table in diagram.get("tables") or []:
         if not isinstance(table, dict) or not table.get("path"):
@@ -995,6 +1047,15 @@ def _optional_side(body: dict, key: str) -> str:
         return ""
     if not isinstance(value, str):
         raise ValueError("Table or model must be text")
+    return " ".join(value.split())[:200]
+
+
+def _optional_query(body: dict) -> str:
+    value = body.get("query", "")
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        raise ValueError("Column or type must be text")
     return " ".join(value.split())[:200]
 
 

@@ -44,9 +44,9 @@ from rag.features import behaviour_text, gherkin_lines, is_drafting_request, mat
 from rag.chunker import find_blocks
 from rag.history import HistoryError, file_history
 from rag.testing import command_phrases, resolve_feature_paths, retrieve_testing
-from rag.erd import entity_diagram, join_sql
+from rag.erd import entity_diagram, join_sql, search_columns
 from rag.apis import supported_apis, used_apis
-from rag.web import Handler, _attach_flow_urls, _progress_view, github_blob_url, public_status, run_erd, run_features, run_flow, run_history, run_impact, run_query, run_sequence, run_supported, run_testing, run_used, start_ingest
+from rag.web import Handler, _attach_flow_urls, _progress_view, github_blob_url, public_status, run_erd, run_features, run_flow, run_history, run_impact, run_model, run_query, run_sequence, run_supported, run_testing, run_used, start_ingest
 from rag.sequence import sequence_diagram
 from unittest.mock import patch
 
@@ -2261,6 +2261,13 @@ class WebTest(unittest.TestCase):
             self.assertIn(">History</button>", page)
             self.assertIn('data-mode="erd"', page)
             self.assertIn(">ERD</button>", page)
+            self.assertIn('data-mode="model"', page)
+            self.assertIn(">Data Model</button>", page)
+            self.assertIn("function renderColumns", page)
+            self.assertIn("Type part of a column name, such as children", page)
+            self.assertIn("A timestamp search lists datetime columns", page)
+            self.assertIn("Searching the columns…", page)
+            self.assertIn('placeholder: "children"', page)
             self.assertIn('data-mode="supported"', page)
             self.assertIn(">APIs supported</button>", page)
             self.assertIn('data-mode="used"', page)
@@ -4730,6 +4737,85 @@ class ErdTest(unittest.TestCase):
         ))
         with self.assertRaises(ValueError):
             run_erd({})
+
+    def test_a_name_or_a_type_finds_columns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, "db/schema.rb", """
+              create_table "applications", id: :serial, force: :cascade do |t|
+                t.integer "children"
+                t.text "children_age_band"
+                t.datetime "created_at", null: false
+                t.string "reference"
+              end
+              create_table "online_applications" do |t|
+                t.integer "children"
+                t.string "children_age_band"
+                t.date "date_of_birth"
+              end
+              create_table "active_storage_blobs" do |t|
+                t.string "children"
+              end
+            """)
+            _write(root, "app/models/application.rb", """
+              class Application < ApplicationRecord
+              end
+            """)
+            named = search_columns(root, "children")
+            typed = search_columns(root, "timestamp")
+            dated = search_columns(root, "date")
+            blank = search_columns(root, "  ")
+            missing = search_columns(root, "nope")
+            repo = {
+                "id": 1,
+                "name": "hmcts/hwf-staffapp",
+                "branch": "master",
+                "commit_sha": "abc123def456",
+            }
+
+            class Conn:
+                def close(self):
+                    return None
+
+            with (
+                patch("rag.web.connect", return_value=Conn()),
+                patch("rag.web.resolve_repositories", return_value=[repo]),
+                patch("rag.web.checkout_dir", return_value=root),
+            ):
+                status, payload = run_model({"repo": "hmcts/hwf-staffapp", "query": "children"})
+                with self.assertRaises(ValueError):
+                    run_model({})
+                with self.assertRaises(ValueError):
+                    run_model({"repo": "hmcts/hwf-staffapp", "query": 3})
+        shown = [(row["table"], row["column"], row["type"]) for row in named["columns"]]
+        self.assertEqual(shown, [
+            ("applications", "children", "integer"),
+            ("online_applications", "children", "integer"),
+            ("applications", "children_age_band", "text"),
+            ("online_applications", "children_age_band", "string"),
+        ])
+        children = named["columns"][0]
+        band = named["columns"][2]
+        self.assertEqual(children["path"], "db/schema.rb")
+        self.assertLess(children["line"], band["line"])
+        self.assertEqual(
+            [(row["table"], row["column"], row["type"]) for row in typed["columns"]],
+            [("applications", "created_at", "datetime")],
+        )
+        self.assertIn("datetime", typed["note"])
+        self.assertEqual(
+            [(row["table"], row["column"], row["type"]) for row in dated["columns"]],
+            [("online_applications", "date_of_birth", "date")],
+        )
+        self.assertEqual(blank["columns"], [])
+        self.assertIn("column name", blank["message"])
+        self.assertEqual(missing["columns"], [])
+        self.assertIn("No column or type matches nope", missing["message"])
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["columns"][0]["column"], "children")
+        self.assertTrue(payload["columns"][0]["url"].startswith(
+            "https://github.com/hmcts/hwf-staffapp/blob/abc123def456/db/schema.rb#L"
+        ))
 
     def test_two_tables_become_the_join(self):
         with tempfile.TemporaryDirectory() as tmp:
