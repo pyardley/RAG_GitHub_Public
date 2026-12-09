@@ -274,10 +274,12 @@ def audit_sql(root: Path, name: str, record_id: str) -> dict:
     """``UNION ALL`` of the times recorded for one row and the tables a foreign key links to it.
 
     ``created_at`` and ``updated_at`` are named created and updated. Any other datetime
-    or timestamp, such as ``deleted_at`` or ``decision_date``, is named with its column
-    and included when it has a value. A date column such as ``date_of_birth`` is left
-    out. A second link to the same table is named with its
-    column, as in ``users(user_id)``. The statement orders the rows by ``Date_Time``.
+    or timestamp is included when it has a value. A trailing ``_at`` is removed from
+    the action, so ``completed_at`` is completed and ``confirmation_sent_at`` is
+    confirmation_sent. A name such as ``decision_date`` is left as it is. A date
+    column such as ``date_of_birth`` is left out. A second link to the same table
+    is named with its column, as in ``users(user_id)``. The statement orders the
+    rows by ``Date_Time``.
     It does not follow a ``has_many :through``.
     """
     asked = " ".join((name or "").split())
@@ -465,20 +467,27 @@ def _audit_moments(table: _Table) -> list[tuple[str, str, str]]:
     """Action, column, and filter for each time the audit reads, in schema order.
 
     ``created`` and ``updated`` keep those names. ``updated`` is kept only when it
-    differs from ``created``. Every other datetime or timestamp uses its column name
-    and is kept when it has a value. A date column is left out.
+    differs from ``created``. Every other datetime or timestamp is kept when it has a
+    value. A trailing ``_at`` is removed from the action. A date column is left out.
     """
     names = {column.name for column in table.columns}
     moments: list[tuple[str, str, str]] = []
     if "created_at" in names and _column_type(table, "created_at") in _AUDIT_TIME_TYPES:
-        moments.append(("created", "created_at", ""))
+        moments.append((_audit_action("created_at"), "created_at", ""))
     if "updated_at" in names and _column_type(table, "updated_at") in _AUDIT_TIME_TYPES:
-        moments.append(("updated", "updated_at", "differs" if "created_at" in names else "present"))
+        moments.append((_audit_action("updated_at"), "updated_at", "differs" if "created_at" in names else "present"))
     for column in table.columns:
         if column.name in _TIMESTAMPS or column.type_name not in _AUDIT_TIME_TYPES:
             continue
-        moments.append((column.name, column.name, "present"))
+        moments.append((_audit_action(column.name), column.name, "present"))
     return moments
+
+
+def _audit_action(name: str) -> str:
+    """The action label. A trailing ``_at`` is removed, and the rest of the name stays."""
+    if name.endswith("_at") and len(name) > 3:
+        return name[: -len("_at")]
+    return name
 
 
 def _column_type(table: _Table, name: str) -> str:

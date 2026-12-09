@@ -4964,12 +4964,12 @@ class ErdTest(unittest.TestCase):
         self.assertEqual(trail["sql"], "\nUNION ALL\n".join([
             _audit_part("applications", "applications", "created", "created_at"),
             _audit_part("applications", "applications", "updated", "updated_at", "applications.created_at <> applications.updated_at"),
-            _audit_part("applications", "applications", "deleted_at", "deleted_at", "applications.deleted_at IS NOT NULL"),
-            _audit_part("applications", "applications", "completed_at", "completed_at", "applications.completed_at IS NOT NULL"),
+            _audit_part("applications", "applications", "deleted", "deleted_at", "applications.deleted_at IS NOT NULL"),
+            _audit_part("applications", "applications", "completed", "completed_at", "applications.completed_at IS NOT NULL"),
             _audit_part("applications", "applications", "decision_date", "decision_date", "applications.decision_date IS NOT NULL"),
             _audit_part("applicants", "applicants", "created", "created_at", join="applicants.application_id = applications.id"),
             _audit_part("applicants", "applicants", "updated", "updated_at", join="applicants.application_id = applications.id", differs="applicants.created_at <> applicants.updated_at"),
-            _audit_part("applicants", "applicants", "deleted_at", "deleted_at", join="applicants.application_id = applications.id", differs="applicants.deleted_at IS NOT NULL"),
+            _audit_part("applicants", "applicants", "deleted", "deleted_at", join="applicants.application_id = applications.id", differs="applicants.deleted_at IS NOT NULL"),
             _audit_part("evidences", "evidences", "created", "created_at", join="evidences.notable_id = applications.id AND evidences.notable_type = 'Application'"),
             _audit_part("evidences", "evidences", "updated", "updated_at", join="evidences.notable_id = applications.id AND evidences.notable_type = 'Application'", differs="evidences.created_at <> evidences.updated_at"),
             _audit_part("office_jurisdictions", "office_jurisdictions", "created", "created_at", join="office_jurisdictions.application_id = applications.id"),
@@ -5057,13 +5057,13 @@ class ErdTest(unittest.TestCase):
             trail = audit_sql(root, "Application", "3")
         self.assertEqual(trail["sql"], "\nUNION ALL\n".join([
             "\n".join([
-                "SELECT applications.id, 'applications' AS tablename, 'deleted_at' AS action, applications.deleted_at AS Date_Time",
+                "SELECT applications.id, 'applications' AS tablename, 'deleted' AS action, applications.deleted_at AS Date_Time",
                 "FROM applications",
                 "WHERE applications.id = 3",
                 "  AND applications.deleted_at IS NOT NULL",
             ]),
             "\n".join([
-                "SELECT notes.id, 'notes' AS tablename, 'completed_at' AS action, notes.completed_at AS Date_Time",
+                "SELECT notes.id, 'notes' AS tablename, 'completed' AS action, notes.completed_at AS Date_Time",
                 "FROM notes",
                 "INNER JOIN applications ON notes.application_id = applications.id",
                 "WHERE applications.id = 3",

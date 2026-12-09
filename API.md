@@ -635,7 +635,7 @@ Created and updated times for one row and every table a foreign key links to it.
 }
 ```
 
-`sql` is a `UNION ALL`. The row itself is one part. Each linked table is another. A part reads `created_at`. A second part reads `updated_at` when that column exists, and only where it differs from `created_at`. Each other datetime or timestamp, such as `deleted_at`, `completed_at`, or `decision_date`, is a further part, named with that column, and only where the value is not null. A `date` column such as `date_of_birth` is left out, unless that column is stored as a datetime or timestamp. The statement ends with `ORDER BY Date_Time`.
+`sql` is a `UNION ALL`. The row itself is one part. Each linked table is another. A part reads `created_at`. A second part reads `updated_at` when that column exists, and only where it differs from `created_at`. Each other datetime or timestamp, such as `deleted_at`, `completed_at`, or `decision_date`, is a further part, and only where the value is not null. A trailing `_at` is removed from the action, so `completed_at` is `completed` and `confirmation_sent_at` is `confirmation_sent`. `decision_date` stays `decision_date`. A `date` column such as `date_of_birth` is left out, unless that column is stored as a datetime or timestamp. The statement ends with `ORDER BY Date_Time`.
 
 A table linked by one foreign key is named on its own, as in `applicants`. A table linked by more than one is named with the column, as in `users(user_id)`, `users(completed_by_id)`, and `users(deleted_by_id)`. A polymorphic link also matches the type column, such as `notable_type = 'Application'`. A `has_many :through` is left out. A linked table with no `created_at` is left out, and `note` says so.
 
