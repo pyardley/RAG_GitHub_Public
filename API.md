@@ -45,6 +45,7 @@ A written answer waits on the language model. With Ollama that wait can run to `
 - [POST /api/flow](#post-apiflow)
 - [POST /api/sequence](#post-apisequence)
 - [POST /api/erd](#post-apierd)
+- [POST /api/audit](#post-apiaudit)
 - [POST /api/model](#post-apimodel)
 - [POST /api/supported](#post-apisupported)
 - [POST /api/used](#post-apiused)
@@ -603,6 +604,44 @@ Framework tables such as `active_storage`, `action_text`, `schema_migrations`, a
 `models` lists every application model and the table it stores, whether or not the diagram is focused. Each entry has `model`, `table`, `path`, and `line`. A form object that reuses a model name does not replace the ActiveRecord class.
 
 400 when the repository is missing, a name is not text, or `join` is set without both tables. 404 when the checkout is not on disk.
+
+## POST /api/audit
+
+Created and updated times for one row and every table a foreign key links to it. The page calls this from the Audit tab. The result is one SQL statement. This app reads the schema from the checkout and does not run the statement against the application database.
+
+```json
+{
+  "repo": "hmcts/hwf-staffapp",
+  "focus": "Application",
+  "id": "42"
+}
+```
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `repo` | yes | One indexed repository. |
+| `focus` | yes | A table or model name, such as `Application` or `applications`. |
+| `id` | yes | The primary key of that row. An integer or a UUID. |
+
+```json
+{
+  "repositories": [],
+  "sql": "SELECT applications.id, 'applications' AS tablename, 'created' AS action, applications.created_at AS Date_Time\nFROM applications\nWHERE applications.id = 42\nUNION ALL\nSELECT users.id, 'users(user_id)' AS tablename, 'created' AS action, users.created_at AS Date_Time\nFROM users\nINNER JOIN applications ON applications.user_id = users.id\nWHERE applications.id = 42\nORDER BY Date_Time",
+  "note": "Times for applications 42 and the tables linked to it by a foreign key. Each part reads created_at, and updated_at when it differs. users is reached by user_id, completed_by_id, and deleted_by_id, so each link is named.",
+  "message": "",
+  "table": "applications",
+  "id": "42",
+  "usage": {}
+}
+```
+
+`sql` is a `UNION ALL`. The row itself is one part. Each linked table is another. A part reads `created_at`. A second part reads `updated_at` when that column exists, and only where it differs from `created_at`. The statement ends with `ORDER BY Date_Time`.
+
+A table linked by one foreign key is named on its own, as in `applicants`. A table linked by more than one is named with the column, as in `users(user_id)`, `users(completed_by_id)`, and `users(deleted_by_id)`. A polymorphic link also matches the type column, such as `notable_type = 'Application'`. A `has_many :through` is left out. A linked table with no `created_at` is left out, and `note` says so.
+
+`message` is set when the name matches nothing, or the id is not an integer or a UUID. `id` is accepted as a JSON string or a JSON integer.
+
+400 when the repository, the name, or the id is missing, or a field is not text. 404 when the checkout is not on disk.
 
 ## POST /api/model
 

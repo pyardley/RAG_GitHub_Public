@@ -44,9 +44,9 @@ from rag.features import behaviour_text, gherkin_lines, is_drafting_request, mat
 from rag.chunker import find_blocks
 from rag.history import HistoryError, file_history
 from rag.testing import command_phrases, resolve_feature_paths, retrieve_testing
-from rag.erd import entity_diagram, join_sql, search_columns
+from rag.erd import audit_sql, entity_diagram, join_sql, search_columns
 from rag.apis import supported_apis, used_apis
-from rag.web import Handler, _attach_flow_urls, _progress_view, github_blob_url, public_status, run_erd, run_features, run_flow, run_history, run_impact, run_model, run_query, run_sequence, run_supported, run_testing, run_used, start_ingest
+from rag.web import Handler, _attach_flow_urls, _progress_view, github_blob_url, public_status, run_audit, run_erd, run_features, run_flow, run_history, run_impact, run_model, run_query, run_sequence, run_supported, run_testing, run_used, start_ingest
 from rag.sequence import sequence_diagram
 from unittest.mock import patch
 
@@ -2261,6 +2261,13 @@ class WebTest(unittest.TestCase):
             self.assertIn(">History</button>", page)
             self.assertIn('data-mode="erd"', page)
             self.assertIn(">ERD</button>", page)
+            self.assertIn('data-mode="audit"', page)
+            self.assertIn(">Audit</button>", page)
+            self.assertIn('id="audit-id"', page)
+            self.assertIn('placeholder="42"', page)
+            self.assertIn("function renderAudit", page)
+            self.assertIn("Writing the audit…", page)
+            self.assertIn("users(user_id) and users(completed_by_id)", page)
             self.assertIn('data-mode="model"', page)
             self.assertIn(">Data Model</button>", page)
             self.assertIn("function renderColumns", page)
@@ -4946,6 +4953,218 @@ class ErdTest(unittest.TestCase):
             joined = join_sql(root, "posts", "users")
         self.assertIn("INNER JOIN users ON posts.user_id = users.id", joined["sql"])
         self.assertIn("posts.author_id also points at users", joined["note"])
+
+    def test_an_audit_names_each_foreign_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_audit_checkout(root)
+            trail = audit_sql(root, "Application", "42")
+        self.assertEqual(trail["message"], "")
+        self.assertEqual(trail["table"], "applications")
+        self.assertEqual(trail["sql"], "\nUNION ALL\n".join([
+            _audit_part("applications", "applications", "created", "created_at"),
+            _audit_part("applications", "applications", "updated", "updated_at", "applications.created_at <> applications.updated_at"),
+            _audit_part("applicants", "applicants", "created", "created_at", join="applicants.application_id = applications.id"),
+            _audit_part("applicants", "applicants", "updated", "updated_at", join="applicants.application_id = applications.id", differs="applicants.created_at <> applicants.updated_at"),
+            _audit_part("evidences", "evidences", "created", "created_at", join="evidences.notable_id = applications.id AND evidences.notable_type = 'Application'"),
+            _audit_part("evidences", "evidences", "updated", "updated_at", join="evidences.notable_id = applications.id AND evidences.notable_type = 'Application'", differs="evidences.created_at <> evidences.updated_at"),
+            _audit_part("office_jurisdictions", "office_jurisdictions", "created", "created_at", join="office_jurisdictions.application_id = applications.id"),
+            _audit_part("office_jurisdictions", "office_jurisdictions", "updated", "updated_at", join="office_jurisdictions.application_id = applications.id", differs="office_jurisdictions.created_at <> office_jurisdictions.updated_at"),
+            _audit_part("offices", "offices", "created", "created_at", join="applications.office_id = offices.id"),
+            _audit_part("users", "users(completed_by_id)", "created", "created_at", join="applications.completed_by_id = users.id"),
+            _audit_part("users", "users(completed_by_id)", "updated", "updated_at", join="applications.completed_by_id = users.id", differs="users.created_at <> users.updated_at"),
+            _audit_part("users", "users(deleted_by_id)", "created", "created_at", join="applications.deleted_by_id = users.id"),
+            _audit_part("users", "users(deleted_by_id)", "updated", "updated_at", join="applications.deleted_by_id = users.id", differs="users.created_at <> users.updated_at"),
+            _audit_part("users", "users(user_id)", "created", "created_at", join="applications.user_id = users.id"),
+            _audit_part("users", "users(user_id)", "updated", "updated_at", join="applications.user_id = users.id", differs="users.created_at <> users.updated_at"),
+        ]) + "\nORDER BY Date_Time")
+        self.assertNotIn("FROM jurisdictions", trail["sql"])
+        self.assertNotIn("'jurisdictions'", trail["sql"])
+        self.assertNotIn("feedbacks", trail["sql"])
+        self.assertIn("users is reached by completed_by_id, deleted_by_id, and user_id", trail["note"])
+        self.assertIn("feedbacks has no created_at and is left out", trail["note"])
+
+    def test_an_audit_rejects_a_bad_id_and_an_unknown_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_audit_checkout(root)
+            missing = audit_sql(root, "people", "1")
+            injected = audit_sql(root, "Application", "42; DROP TABLE applications")
+            blank = audit_sql(root, "Application", "  ")
+            uuid = audit_sql(root, "applications", "550E8400-E29B-41D4-A716-446655440000")
+        self.assertIn("No table or model named people", missing["message"])
+        self.assertEqual(missing["sql"], "")
+        self.assertIn("integer or a UUID", injected["message"])
+        self.assertNotIn("DROP", injected["sql"])
+        self.assertEqual(blank["message"], "Enter an id.")
+        self.assertIn("applications.id = '550E8400-E29B-41D4-A716-446655440000'", uuid["sql"])
+
+    def test_a_self_link_is_named_with_its_column(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, "db/schema.rb", """
+              create_table "applications" do |t|
+                t.bigint "parent_id"
+                t.datetime "created_at", null: false
+                t.datetime "updated_at", null: false
+              end
+            """)
+            _write(root, "app/models/application.rb", """
+              class Application < ApplicationRecord
+                belongs_to :parent, class_name: 'Application', optional: true
+                has_many :children, class_name: 'Application', foreign_key: :parent_id
+              end
+            """)
+            trail = audit_sql(root, "Application", "7")
+        self.assertIn("applications(parent_id)", trail["sql"])
+        self.assertIn("INNER JOIN applications ON applications.parent_id = linked.id", trail["sql"])
+        self.assertIn("INNER JOIN applications ON linked.parent_id = applications.id", trail["sql"])
+        self.assertIn("applications is reached by parent_id, so each link is named", trail["note"])
+        parent = trail["sql"].find("applications.parent_id = linked.id")
+        children = trail["sql"].find("linked.parent_id = applications.id")
+        self.assertLess(parent, children)
+
+    def test_the_page_writes_the_audit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_audit_checkout(root)
+            repo = {
+                "id": 1,
+                "name": "hmcts/hwf-staffapp",
+                "branch": "master",
+                "commit_sha": "abc123def456",
+            }
+
+            class Conn:
+                def close(self):
+                    return None
+
+            with (
+                patch("rag.web.connect", return_value=Conn()),
+                patch("rag.web.resolve_repositories", return_value=[repo]),
+                patch("rag.web.checkout_dir", return_value=root),
+            ):
+                status, payload = run_audit({"repo": "hmcts/hwf-staffapp", "focus": "Application", "id": 42})
+                with self.assertRaises(ValueError):
+                    run_audit({"repo": "hmcts/hwf-staffapp"})
+                with self.assertRaises(ValueError):
+                    run_audit({"repo": "hmcts/hwf-staffapp", "focus": "Application", "id": True})
+        self.assertEqual(status, 200)
+        self.assertIn("users(user_id)", payload["sql"])
+        self.assertEqual(payload["id"], "42")
+        self.assertIn("usage", payload)
+
+
+def _audit_part(table, label, action, column, differs="", join=""):
+    lines = [
+        f"SELECT {table}.id, '{label}' AS tablename, '{action}' AS action, {table}.{column} AS Date_Time",
+        f"FROM {table}",
+    ]
+    if join:
+        lines.append(f"INNER JOIN applications ON {join}")
+    lines.append("WHERE applications.id = 42")
+    if differs:
+        lines.append(f"  AND {differs}")
+    return "\n".join(lines)
+
+
+def _write_audit_checkout(root: Path) -> None:
+    _write(root, "db/schema.rb", """
+      create_table "applications" do |t|
+        t.integer "user_id"
+        t.integer "completed_by_id"
+        t.integer "deleted_by_id"
+        t.integer "office_id"
+        t.datetime "created_at", null: false
+        t.datetime "updated_at", null: false
+      end
+      create_table "users" do |t|
+        t.string "name"
+        t.datetime "created_at", null: false
+        t.datetime "updated_at", null: false
+      end
+      create_table "applicants" do |t|
+        t.bigint "application_id"
+        t.datetime "created_at", null: false
+        t.datetime "updated_at", null: false
+      end
+      create_table "feedbacks" do |t|
+        t.bigint "application_id"
+      end
+      create_table "evidences" do |t|
+        t.bigint "notable_id"
+        t.string "notable_type"
+        t.datetime "created_at", null: false
+        t.datetime "updated_at", null: false
+      end
+      create_table "offices" do |t|
+        t.string "name"
+        t.datetime "created_at", null: false
+      end
+      create_table "office_jurisdictions" do |t|
+        t.bigint "office_id"
+        t.bigint "application_id"
+        t.bigint "jurisdiction_id"
+        t.datetime "created_at", null: false
+        t.datetime "updated_at", null: false
+      end
+      create_table "jurisdictions" do |t|
+        t.string "name"
+        t.datetime "created_at", null: false
+        t.datetime "updated_at", null: false
+      end
+    """)
+    _write(root, "app/models/application.rb", """
+      class Application < ApplicationRecord
+        belongs_to :user
+        belongs_to :completed_by, class_name: 'User'
+        belongs_to :deleted_by, class_name: 'User'
+        belongs_to :office, optional: true
+        has_many :applicants
+        has_many :feedbacks
+        has_many :evidences, as: :notable
+        has_many :office_jurisdictions
+        has_many :jurisdictions, through: :office_jurisdictions
+      end
+    """)
+    _write(root, "app/models/user.rb", """
+      class User < ApplicationRecord
+        has_many :applications
+      end
+    """)
+    _write(root, "app/models/applicant.rb", """
+      class Applicant < ApplicationRecord
+        belongs_to :application
+      end
+    """)
+    _write(root, "app/models/feedback.rb", """
+      class Feedback < ApplicationRecord
+        belongs_to :application
+      end
+    """)
+    _write(root, "app/models/evidence.rb", """
+      class Evidence < ApplicationRecord
+        belongs_to :notable, polymorphic: true
+      end
+    """)
+    _write(root, "app/models/office.rb", """
+      class Office < ApplicationRecord
+        has_many :applications
+      end
+    """)
+    _write(root, "app/models/office_jurisdiction.rb", """
+      class OfficeJurisdiction < ApplicationRecord
+        belongs_to :office
+        belongs_to :application
+        belongs_to :jurisdiction
+      end
+    """)
+    _write(root, "app/models/jurisdiction.rb", """
+      class Jurisdiction < ApplicationRecord
+        has_many :office_jurisdictions
+        has_many :applications, through: :office_jurisdictions
+      end
+    """)
 
 
 def _write_model_checkout(root: Path) -> None:

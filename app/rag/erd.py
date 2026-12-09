@@ -125,6 +125,16 @@ class _Edge:
         return payload
 
 
+@dataclass
+class _AuditLink:
+    other: str
+    column: str
+    fk_on: str
+    type_column: str = ""
+    type_values: tuple[str, ...] = ()
+    label: str = ""
+
+
 def entity_diagram(root: Path, focus: str | None = None) -> dict:
     """Tables and associations in one checkout. ``focus`` keeps one table and its neighbours."""
     tables, edges, unresolved, has_schema = _load(root)
@@ -257,6 +267,241 @@ def join_sql(root: Path, left: str, right: str) -> dict:
     if steps is None:
         return {"sql": "", "note": "", "message": f"No association joins {start} to {finish}."}
     return {"sql": _render_join(start, steps), "note": _join_note(steps), "message": ""}
+
+
+def audit_sql(root: Path, name: str, record_id: str) -> dict:
+    """``UNION ALL`` of created and updated times for one row and the tables a foreign key links to it.
+
+    A second link to the same table is named with its column, as in ``users(user_id)``.
+    The statement orders the rows by ``Date_Time``. It does not follow a ``has_many :through``.
+    """
+    asked = " ".join((name or "").split())
+    raw_id = " ".join((record_id or "").split())
+    empty = {"sql": "", "note": "", "message": "", "table": "", "id": raw_id}
+    if not asked:
+        return {**empty, "message": "Enter a table or model."}
+    literal = _sql_id(raw_id)
+    if literal is None:
+        message = "Enter an id." if not raw_id else "Id must be an integer or a UUID."
+        return {**empty, "message": message}
+    tables, edges, _, _ = _load(root)
+    start = _match_focus(asked, tables)
+    if not start:
+        return {**empty, "message": f"No table or model named {asked}."}
+    chosen = tables[start]
+    links = _audit_links(start, tables, edges)
+    _name_audit_links(links)
+    skipped = _audit_skipped(chosen, links, tables)
+    recorded = _has_column(chosen, "created_at")
+    parts: list[str] = []
+    if recorded:
+        parts.extend(_audit_root_branches(chosen, literal))
+    for link in links:
+        other = tables.get(link.other)
+        if other is None or not _has_column(other, "created_at"):
+            continue
+        parts.extend(_audit_link_branches(chosen, other, link, literal))
+    if not parts:
+        return {
+            **empty,
+            "table": start,
+            "message": f"{start} has no created_at, and no linked table records one.",
+        }
+    qualified = _qualified_links(links, tables)
+    return {
+        "sql": "\nUNION ALL\n".join(parts) + "\nORDER BY Date_Time",
+        "note": _audit_note(start, raw_id, recorded, qualified, skipped),
+        "message": "",
+        "table": start,
+        "id": raw_id,
+    }
+
+
+def _audit_links(root_name: str, tables: dict[str, _Table], edges: list[_Edge]) -> list[_AuditLink]:
+    root = tables[root_name]
+    owners = set(root.models)
+    links: list[_AuditLink] = []
+    for edge in edges:
+        if edge.kind == "polymorphic":
+            child = tables.get(edge.source)
+            interface = tables.get(edge.target)
+            if child is None or interface is None or not interface.polymorphic or not edge.column:
+                continue
+            types = tuple(sorted(model for model in interface.models if model in owners))
+            if not types:
+                continue
+            type_column = f"{edge.column[: -len('_id')]}_type" if edge.column.endswith("_id") else ""
+            links.append(_AuditLink(child.name, edge.column, "other", type_column, types))
+            continue
+        if edge.kind not in {"many", "one"} or not edge.column:
+            continue
+        source = tables.get(edge.source)
+        target = tables.get(edge.target)
+        if source is None or target is None or source.polymorphic or target.polymorphic:
+            continue
+        if edge.source == root_name and edge.target == root_name:
+            links.append(_AuditLink(root_name, edge.column, "root"))
+            links.append(_AuditLink(root_name, edge.column, "other"))
+        elif edge.source == root_name:
+            links.append(_AuditLink(edge.target, edge.column, "root"))
+        elif edge.target == root_name:
+            links.append(_AuditLink(edge.source, edge.column, "other"))
+    links.sort(key=lambda item: (item.other, item.column, item.fk_on != "root", item.type_values))
+    return links
+
+
+def _name_audit_links(links: list[_AuditLink]) -> None:
+    grouped: dict[str, list[_AuditLink]] = {}
+    for link in links:
+        grouped.setdefault(link.other, []).append(link)
+    for other, group in grouped.items():
+        qualify = len(group) > 1
+        for link in group:
+            link.label = f"{other}({link.column})" if qualify else other
+
+
+def _audit_skipped(root: _Table, links: list[_AuditLink], tables: dict[str, _Table]) -> list[str]:
+    names = []
+    for link in links:
+        if link.other == root.name or link.other in names:
+            continue
+        other = tables.get(link.other)
+        if other is not None and not _has_column(other, "created_at"):
+            names.append(link.other)
+    return names
+
+
+def _qualified_links(links: list[_AuditLink], tables: dict[str, _Table]) -> list[tuple[str, list[str]]]:
+    grouped: dict[str, list[str]] = {}
+    for link in links:
+        other = tables.get(link.other)
+        if other is None or not _has_column(other, "created_at") or "(" not in link.label:
+            continue
+        columns = grouped.setdefault(link.other, [])
+        if link.column not in columns:
+            columns.append(link.column)
+    return [(name, columns) for name, columns in grouped.items()]
+
+
+def _audit_root_branches(table: _Table, literal: str) -> list[str]:
+    key = _primary_key(table)
+    return _audit_time_parts(table.name, "", table.name, table, table.name, key, literal, "")
+
+
+def _audit_link_branches(root: _Table, other: _Table, link: _AuditLink, literal: str) -> list[str]:
+    alias = "linked" if other.name == root.name else ""
+    selected = alias or other.name
+    root_key = _primary_key(root)
+    root_sql = _sql_name(root.name)
+    other_sql = _sql_name(selected)
+    if link.fk_on == "other":
+        join_on = f"{other_sql}.{_sql_name(link.column)} = {root_sql}.{_sql_name(root_key)}"
+    else:
+        join_on = f"{root_sql}.{_sql_name(link.column)} = {other_sql}.{_sql_name(_primary_key(other))}"
+    if link.type_column and link.type_values:
+        typed = f"{other_sql}.{_sql_name(link.type_column)}"
+        if len(link.type_values) == 1:
+            join_on += f" AND {typed} = {_sql_string(link.type_values[0])}"
+        else:
+            listed = ", ".join(_sql_string(value) for value in link.type_values)
+            join_on += f" AND {typed} IN ({listed})"
+    return _audit_time_parts(other.name, alias, link.label, other, root.name, root_key, literal, join_on)
+
+
+def _audit_time_parts(
+    table: str,
+    alias: str,
+    label: str,
+    timed: _Table,
+    where_table: str,
+    where_key: str,
+    literal: str,
+    join_on: str,
+) -> list[str]:
+    parts = [_audit_part(table, alias, label, "created", "created_at", timed, where_table, where_key, literal, join_on)]
+    if _has_column(timed, "updated_at"):
+        parts.append(_audit_part(
+            table, alias, label, "updated", "updated_at", timed, where_table, where_key, literal, join_on,
+        ))
+    return parts
+
+
+def _audit_part(
+    table: str,
+    alias: str,
+    label: str,
+    action: str,
+    time_column: str,
+    timed: _Table,
+    where_table: str,
+    where_key: str,
+    literal: str,
+    join_on: str,
+) -> str:
+    selected = alias or table
+    lines = [
+        "SELECT "
+        f"{_sql_name(selected)}.{_sql_name(_primary_key(timed))}, "
+        f"{_sql_string(label)} AS tablename, "
+        f"{_sql_string(action)} AS action, "
+        f"{_sql_name(selected)}.{_sql_name(time_column)} AS Date_Time",
+        "FROM " + (f"{_sql_name(table)} AS {alias}" if alias else _sql_name(table)),
+    ]
+    if join_on:
+        lines.append(f"INNER JOIN {_sql_name(where_table)} ON {join_on}")
+    lines.append(f"WHERE {_sql_name(where_table)}.{_sql_name(where_key)} = {literal}")
+    if action == "updated":
+        lines.append(f"  AND {_sql_name(selected)}.created_at <> {_sql_name(selected)}.updated_at")
+    return "\n".join(lines)
+
+
+def _audit_note(
+    table: str,
+    record_id: str,
+    recorded: bool,
+    qualified: list[tuple[str, list[str]]],
+    skipped: list[str],
+) -> str:
+    parts = [
+        f"Times for {table} {record_id} and the tables linked to it by a foreign key.",
+        "Each part reads created_at, and updated_at when it differs.",
+    ]
+    if not recorded:
+        parts.append(f"{table} has no created_at, so the row itself is left out.")
+    for name, columns in qualified:
+        parts.append(f"{name} is reached by {_english_list(columns)}, so each link is named.")
+    if len(skipped) == 1:
+        parts.append(f"{skipped[0]} has no created_at and is left out.")
+    elif skipped:
+        parts.append(f"{_english_list(skipped)} have no created_at and are left out.")
+    return " ".join(parts)
+
+
+def _english_list(items: list[str]) -> str:
+    if len(items) == 1:
+        return items[0]
+    if len(items) == 2:
+        return f"{items[0]} and {items[1]}"
+    return ", ".join(items[:-1]) + ", and " + items[-1]
+
+
+def _has_column(table: _Table, name: str) -> bool:
+    return any(column.name == name for column in table.columns)
+
+
+def _sql_id(value: str) -> str | None:
+    if re.fullmatch(r"0|[1-9][0-9]{0,18}", value):
+        return value
+    if re.fullmatch(
+        r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+        value,
+    ):
+        return _sql_string(value)
+    return None
+
+
+def _sql_string(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
 
 
 def _load(root: Path) -> tuple[dict[str, _Table], list[_Edge], int, bool]:
