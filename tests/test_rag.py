@@ -4964,8 +4964,12 @@ class ErdTest(unittest.TestCase):
         self.assertEqual(trail["sql"], "\nUNION ALL\n".join([
             _audit_part("applications", "applications", "created", "created_at"),
             _audit_part("applications", "applications", "updated", "updated_at", "applications.created_at <> applications.updated_at"),
+            _audit_part("applications", "applications", "deleted_at", "deleted_at", "applications.deleted_at IS NOT NULL"),
+            _audit_part("applications", "applications", "completed_at", "completed_at", "applications.completed_at IS NOT NULL"),
+            _audit_part("applications", "applications", "decision_date", "decision_date", "applications.decision_date IS NOT NULL"),
             _audit_part("applicants", "applicants", "created", "created_at", join="applicants.application_id = applications.id"),
             _audit_part("applicants", "applicants", "updated", "updated_at", join="applicants.application_id = applications.id", differs="applicants.created_at <> applicants.updated_at"),
+            _audit_part("applicants", "applicants", "deleted_at", "deleted_at", join="applicants.application_id = applications.id", differs="applicants.deleted_at IS NOT NULL"),
             _audit_part("evidences", "evidences", "created", "created_at", join="evidences.notable_id = applications.id AND evidences.notable_type = 'Application'"),
             _audit_part("evidences", "evidences", "updated", "updated_at", join="evidences.notable_id = applications.id AND evidences.notable_type = 'Application'", differs="evidences.created_at <> evidences.updated_at"),
             _audit_part("office_jurisdictions", "office_jurisdictions", "created", "created_at", join="office_jurisdictions.application_id = applications.id"),
@@ -4982,7 +4986,10 @@ class ErdTest(unittest.TestCase):
         self.assertNotIn("'jurisdictions'", trail["sql"])
         self.assertNotIn("feedbacks", trail["sql"])
         self.assertIn("users is reached by completed_by_id, deleted_by_id, and user_id", trail["note"])
-        self.assertIn("feedbacks has no created_at and is left out", trail["note"])
+        self.assertNotIn("reference", trail["sql"])
+        self.assertNotIn("date_of_birth", trail["sql"])
+        self.assertIn("feedbacks has no datetime or timestamp and is left out", trail["note"])
+        self.assertIn("date_of_birth is left out", trail["note"])
 
     def test_an_audit_rejects_a_bad_id_and_an_unknown_table(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -5023,6 +5030,47 @@ class ErdTest(unittest.TestCase):
         parent = trail["sql"].find("applications.parent_id = linked.id")
         children = trail["sql"].find("linked.parent_id = applications.id")
         self.assertLess(parent, children)
+
+    def test_an_audit_reads_a_time_when_the_row_was_not_created(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, "db/schema.rb", """
+              create_table "applications" do |t|
+                t.datetime "deleted_at"
+              end
+              create_table "notes" do |t|
+                t.bigint "application_id"
+                t.timestamp "completed_at"
+                t.string "body"
+              end
+            """)
+            _write(root, "app/models/application.rb", """
+              class Application < ApplicationRecord
+                has_many :notes
+              end
+            """)
+            _write(root, "app/models/note.rb", """
+              class Note < ApplicationRecord
+                belongs_to :application
+              end
+            """)
+            trail = audit_sql(root, "Application", "3")
+        self.assertEqual(trail["sql"], "\nUNION ALL\n".join([
+            "\n".join([
+                "SELECT applications.id, 'applications' AS tablename, 'deleted_at' AS action, applications.deleted_at AS Date_Time",
+                "FROM applications",
+                "WHERE applications.id = 3",
+                "  AND applications.deleted_at IS NOT NULL",
+            ]),
+            "\n".join([
+                "SELECT notes.id, 'notes' AS tablename, 'completed_at' AS action, notes.completed_at AS Date_Time",
+                "FROM notes",
+                "INNER JOIN applications ON notes.application_id = applications.id",
+                "WHERE applications.id = 3",
+                "  AND notes.completed_at IS NOT NULL",
+            ]),
+        ]) + "\nORDER BY Date_Time")
+        self.assertNotIn("body", trail["sql"])
 
     def test_the_page_writes_the_audit(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -5075,8 +5123,13 @@ def _write_audit_checkout(root: Path) -> None:
         t.integer "completed_by_id"
         t.integer "deleted_by_id"
         t.integer "office_id"
+        t.string "reference"
+        t.date "date_of_birth"
         t.datetime "created_at", null: false
         t.datetime "updated_at", null: false
+        t.datetime "deleted_at"
+        t.datetime "completed_at"
+        t.datetime "decision_date"
       end
       create_table "users" do |t|
         t.string "name"
@@ -5087,6 +5140,7 @@ def _write_audit_checkout(root: Path) -> None:
         t.bigint "application_id"
         t.datetime "created_at", null: false
         t.datetime "updated_at", null: false
+        t.timestamp "deleted_at"
       end
       create_table "feedbacks" do |t|
         t.bigint "application_id"

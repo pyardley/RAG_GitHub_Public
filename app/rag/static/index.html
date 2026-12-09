@@ -764,7 +764,7 @@
         button: "Show",
         answer: false,
         k: false,
-        hint: "Enter a table or model, such as Application, and the id of one row. The statement is a UNION ALL of that row and every table linked to it by a foreign key. Each part reads created_at, and updated_at when the two times differ. Several foreign keys to one table are named, as in users(user_id) and users(completed_by_id). The rows are ordered by Date_Time. Copy the SQL and run it on that database."
+        hint: "Enter a table or model, such as Application, and the id of one row. The statement is a UNION ALL of that row and every table linked to it by a foreign key. Each part reads created_at, updated_at when the two times differ, and any other datetime or timestamp, such as deleted_at or decision_date. A date column such as date_of_birth is left out. Several foreign keys to one table are named, as in users(user_id) and users(completed_by_id). The rows are ordered by Date_Time. Copy the SQL and run it on that database."
       },
       model: {
         label: "Column or type",

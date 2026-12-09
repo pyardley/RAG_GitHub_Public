@@ -28,6 +28,7 @@ _CLOSE = re.compile(r"\bend\b")
 _CLASS_NAME = re.compile(r"""class_name:\s*(?:['"]([^'"]+)['"]|([A-Z]\w*(?:::[A-Z]\w*)*))""")
 _FOREIGN_KEY = re.compile(r"""foreign_key:\s*(?:['"]:?(?P<quoted>\w+)['"]|:(?P<symbol>\w+))""")
 _TIMESTAMPS = {"created_at", "updated_at"}
+_AUDIT_TIME_TYPES = {"datetime", "timestamp", "timestamptz"}
 _ROOTS = {"ApplicationRecord", "ActiveRecord::Base"}
 _IRREGULAR_PLURAL = {"person": "people", "child": "children", "man": "men"}
 _IRREGULAR_SINGULAR = {"people": "person", "children": "child", "men": "man"}
@@ -270,10 +271,14 @@ def join_sql(root: Path, left: str, right: str) -> dict:
 
 
 def audit_sql(root: Path, name: str, record_id: str) -> dict:
-    """``UNION ALL`` of created and updated times for one row and the tables a foreign key links to it.
+    """``UNION ALL`` of the times recorded for one row and the tables a foreign key links to it.
 
-    A second link to the same table is named with its column, as in ``users(user_id)``.
-    The statement orders the rows by ``Date_Time``. It does not follow a ``has_many :through``.
+    ``created_at`` and ``updated_at`` are named created and updated. Any other datetime
+    or timestamp, such as ``deleted_at`` or ``decision_date``, is named with its column
+    and included when it has a value. A date column such as ``date_of_birth`` is left
+    out. A second link to the same table is named with its
+    column, as in ``users(user_id)``. The statement orders the rows by ``Date_Time``.
+    It does not follow a ``has_many :through``.
     """
     asked = " ".join((name or "").split())
     raw_id = " ".join((record_id or "").split())
@@ -292,20 +297,20 @@ def audit_sql(root: Path, name: str, record_id: str) -> dict:
     links = _audit_links(start, tables, edges)
     _name_audit_links(links)
     skipped = _audit_skipped(chosen, links, tables)
-    recorded = _has_column(chosen, "created_at")
+    recorded = _has_audit_time(chosen)
     parts: list[str] = []
     if recorded:
         parts.extend(_audit_root_branches(chosen, literal))
     for link in links:
         other = tables.get(link.other)
-        if other is None or not _has_column(other, "created_at"):
+        if other is None or not _has_audit_time(other):
             continue
         parts.extend(_audit_link_branches(chosen, other, link, literal))
     if not parts:
         return {
             **empty,
             "table": start,
-            "message": f"{start} has no created_at, and no linked table records one.",
+            "message": f"{start} has no datetime or timestamp, and no linked table records one.",
         }
     qualified = _qualified_links(links, tables)
     return {
@@ -366,7 +371,7 @@ def _audit_skipped(root: _Table, links: list[_AuditLink], tables: dict[str, _Tab
         if link.other == root.name or link.other in names:
             continue
         other = tables.get(link.other)
-        if other is not None and not _has_column(other, "created_at"):
+        if other is not None and not _has_audit_time(other):
             names.append(link.other)
     return names
 
@@ -375,7 +380,7 @@ def _qualified_links(links: list[_AuditLink], tables: dict[str, _Table]) -> list
     grouped: dict[str, list[str]] = {}
     for link in links:
         other = tables.get(link.other)
-        if other is None or not _has_column(other, "created_at") or "(" not in link.label:
+        if other is None or not _has_audit_time(other) or "(" not in link.label:
             continue
         columns = grouped.setdefault(link.other, [])
         if link.column not in columns:
@@ -418,12 +423,10 @@ def _audit_time_parts(
     literal: str,
     join_on: str,
 ) -> list[str]:
-    parts = [_audit_part(table, alias, label, "created", "created_at", timed, where_table, where_key, literal, join_on)]
-    if _has_column(timed, "updated_at"):
-        parts.append(_audit_part(
-            table, alias, label, "updated", "updated_at", timed, where_table, where_key, literal, join_on,
-        ))
-    return parts
+    return [
+        _audit_part(table, alias, label, action, column, timed, where_table, where_key, literal, join_on, extra)
+        for action, column, extra in _audit_moments(timed)
+    ]
 
 
 def _audit_part(
@@ -437,6 +440,7 @@ def _audit_part(
     where_key: str,
     literal: str,
     join_on: str,
+    extra: str = "",
 ) -> str:
     selected = alias or table
     lines = [
@@ -450,9 +454,42 @@ def _audit_part(
     if join_on:
         lines.append(f"INNER JOIN {_sql_name(where_table)} ON {join_on}")
     lines.append(f"WHERE {_sql_name(where_table)}.{_sql_name(where_key)} = {literal}")
-    if action == "updated":
+    if extra == "differs":
         lines.append(f"  AND {_sql_name(selected)}.created_at <> {_sql_name(selected)}.updated_at")
+    elif extra == "present":
+        lines.append(f"  AND {_sql_name(selected)}.{_sql_name(time_column)} IS NOT NULL")
     return "\n".join(lines)
+
+
+def _audit_moments(table: _Table) -> list[tuple[str, str, str]]:
+    """Action, column, and filter for each time the audit reads, in schema order.
+
+    ``created`` and ``updated`` keep those names. ``updated`` is kept only when it
+    differs from ``created``. Every other datetime or timestamp uses its column name
+    and is kept when it has a value. A date column is left out.
+    """
+    names = {column.name for column in table.columns}
+    moments: list[tuple[str, str, str]] = []
+    if "created_at" in names and _column_type(table, "created_at") in _AUDIT_TIME_TYPES:
+        moments.append(("created", "created_at", ""))
+    if "updated_at" in names and _column_type(table, "updated_at") in _AUDIT_TIME_TYPES:
+        moments.append(("updated", "updated_at", "differs" if "created_at" in names else "present"))
+    for column in table.columns:
+        if column.name in _TIMESTAMPS or column.type_name not in _AUDIT_TIME_TYPES:
+            continue
+        moments.append((column.name, column.name, "present"))
+    return moments
+
+
+def _column_type(table: _Table, name: str) -> str:
+    for column in table.columns:
+        if column.name == name:
+            return column.type_name
+    return ""
+
+
+def _has_audit_time(table: _Table) -> bool:
+    return bool(_audit_moments(table))
 
 
 def _audit_note(
@@ -464,16 +501,17 @@ def _audit_note(
 ) -> str:
     parts = [
         f"Times for {table} {record_id} and the tables linked to it by a foreign key.",
-        "Each part reads created_at, and updated_at when it differs.",
+        "Each part reads created_at, updated_at when it differs, and any other datetime or timestamp.",
+        "A date column such as date_of_birth is left out.",
     ]
     if not recorded:
-        parts.append(f"{table} has no created_at, so the row itself is left out.")
+        parts.append(f"{table} has no datetime or timestamp, so the row itself is left out.")
     for name, columns in qualified:
         parts.append(f"{name} is reached by {_english_list(columns)}, so each link is named.")
     if len(skipped) == 1:
-        parts.append(f"{skipped[0]} has no created_at and is left out.")
+        parts.append(f"{skipped[0]} has no datetime or timestamp and is left out.")
     elif skipped:
-        parts.append(f"{_english_list(skipped)} have no created_at and are left out.")
+        parts.append(f"{_english_list(skipped)} have no datetime or timestamp and are left out.")
     return " ".join(parts)
 
 
