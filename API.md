@@ -674,7 +674,7 @@ Ruby that loads one row and the models a foreign key links to it. The page calls
 }
 ```
 
-The first line loads the row with `find_by`. Each linked model is another line. A `belongs_to` or `has_one` uses `find_by`. A `has_many` uses `where`. A polymorphic link also matches the type column, such as `notable_type: "Application"`. A second link to the same model uses the association name, such as `completed_by` and `user`. A `has_many :through` is left out, and `note` names it.
+The script starts with `print_record`, which writes the attributes of one variable. The next lines load the row with `find_by`, then each linked model. A `belongs_to` or `has_one` uses `find_by`. A `has_many` uses `where`. A polymorphic link also matches the type column, such as `notable_type: "Application"`. A second link to the same model uses the association name, such as `completed_by` and `user`. A `has_many :through` is left out, and `note` names it. The script ends by calling `print_record` for every variable it assigned.
 
 `message` is set when the name matches nothing, or the id is not an integer or a UUID. `id` is accepted as a JSON string or a JSON integer.
 

@@ -324,10 +324,32 @@ def audit_sql(root: Path, name: str, record_id: str) -> dict:
     }
 
 
+_PRINT_RECORD = """\
+def print_record(name, data)
+  puts "\\n=== #{name.upcase} ==="
+  return puts "(nil)" if data.nil?
+
+  records = data.respond_to?(:to_a) ? data.to_a : [data]
+  return puts "(empty collection)" if records.empty?
+
+  records.each_with_index do |record, idx|
+    puts "--- Record ##{idx + 1} (#{record.class.name}) ---" if records.size > 1
+    attrs = record.attributes
+    width = attrs.keys.map(&:length).max || 10
+
+    attrs.each do |col, val|
+      printf "%-#{width}s | %s\\n", col, val.inspect
+    end
+  end
+  nil
+end"""
+
+
 def rails_console(root: Path, name: str, record_id: str) -> dict:
     """Ruby that loads one row and the models a foreign key links to it.
 
-    The row is ``find_by``. A ``has_one`` or ``belongs_to`` is ``find_by``. A
+    The script defines ``print_record``, loads the row with ``find_by``, and
+    prints every variable. A ``has_one`` or ``belongs_to`` is ``find_by``. A
     ``has_many`` is ``where``, so the variable holds every linked row. A
     ``has_many :through`` is left out.
     """
@@ -349,6 +371,7 @@ def rails_console(root: Path, name: str, record_id: str) -> dict:
     root_var = _underscore(root_class)
     root_key = _primary_key(chosen)
     lines = [f"{root_var} = {root_class}.find_by({root_key}: {literal})"]
+    variables = [root_var]
     used = {root_var}
     links = _audit_links(start, tables, edges)
     for link in links:
@@ -373,13 +396,14 @@ def rails_console(root: Path, name: str, record_id: str) -> dict:
         method = "where" if many else "find_by"
         args = ", ".join(f"{column}: {value}" for column, value in filters)
         lines.append(f"{variable} = {other_class}.{method}({args})")
+        variables.append(variable)
     through = sorted({
         edge.label or edge.target
         for edge in edges
         if edge.kind == "through" and edge.source == start
     })
     return {
-        "code": "\n".join(lines),
+        "code": "\n\n".join([_PRINT_RECORD, "\n".join(lines), _print_calls(variables)]),
         "note": _rails_note(root_class, raw_id, through),
         "message": "",
         "table": start,
@@ -464,10 +488,34 @@ def _ruby_string(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def _print_calls(variables: list[str]) -> str:
+    """The closing call that prints every variable the script assigned."""
+    rows: list[str] = []
+    line = "  "
+    for name in variables:
+        addition = name if line == "  " else f" {name}"
+        if line != "  " and len(line) + len(addition) > 80:
+            rows.append(line)
+            line = f"  {name}"
+        else:
+            line += addition
+    if line.strip():
+        rows.append(line)
+    listed = "\n".join(rows)
+    return (
+        "%i[\n"
+        f"{listed}\n"
+        "].each do |var_name|\n"
+        "  print_record(var_name, binding.local_variable_get(var_name))\n"
+        "end"
+    )
+
+
 def _rails_note(model: str, record_id: str, through: list[str]) -> str:
     parts = [
         f"Console code for {model} {record_id} and the models a foreign key links to it.",
         "find_by loads one row. where loads every row of a has_many.",
+        "print_record writes the attributes of each variable.",
     ]
     if len(through) == 1:
         parts.append(f"{through[0]} is reached through another table and is left out.")

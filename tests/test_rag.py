@@ -5155,7 +5155,7 @@ class ErdTest(unittest.TestCase):
             _write_audit_checkout(root)
             script = rails_console(root, "Application", "1234")
         self.assertEqual(script["message"], "")
-        self.assertEqual(script["code"], "\n".join([
+        assignments = "\n".join([
             "application = Application.find_by(id: 1234)",
             "applicants = Applicant.where(application_id: application.id)",
             'evidences = Evidence.where(notable_id: application.id, notable_type: "Application")',
@@ -5165,7 +5165,21 @@ class ErdTest(unittest.TestCase):
             "completed_by = User.find_by(id: application.completed_by_id)",
             "deleted_by = User.find_by(id: application.deleted_by_id)",
             "user = User.find_by(id: application.user_id)",
-        ]))
+        ])
+        self.assertIn("\n\n" + assignments + "\n\n", script["code"])
+        self.assertTrue(script["code"].startswith("def print_record(name, data)\n"))
+        self.assertIn('puts "\\n=== #{name.upcase} ==="', script["code"])
+        self.assertIn('return puts "(nil)" if data.nil?', script["code"])
+        self.assertIn('printf "%-#{width}s | %s\\n", col, val.inspect', script["code"])
+        self.assertTrue(script["code"].endswith("\n".join([
+            "%i[",
+            "  application applicants evidences feedbacks office_jurisdictions office",
+            "  completed_by deleted_by user",
+            "].each do |var_name|",
+            "  print_record(var_name, binding.local_variable_get(var_name))",
+            "end",
+        ])))
+        self.assertIn("print_record writes the attributes", script["note"])
         self.assertNotIn("= Jurisdiction.", script["code"])
         self.assertIn("jurisdictions is reached through another table and is left out", script["note"])
 
@@ -5193,10 +5207,18 @@ class ErdTest(unittest.TestCase):
             """)
             script = rails_console(root, "Application", "1234")
             missing = rails_console(root, "Application", "42; drop")
-        self.assertEqual(script["code"], "\n".join([
-            "application = Application.find_by(id: 1234)",
-            "evidence_check = EvidenceCheck.find_by(application_id: application.id)",
-        ]))
+        self.assertIn(
+            "\n\napplication = Application.find_by(id: 1234)\n"
+            "evidence_check = EvidenceCheck.find_by(application_id: application.id)\n\n",
+            script["code"],
+        )
+        self.assertTrue(script["code"].endswith("\n".join([
+            "%i[",
+            "  application evidence_check",
+            "].each do |var_name|",
+            "  print_record(var_name, binding.local_variable_get(var_name))",
+            "end",
+        ])))
         self.assertEqual(missing["code"], "")
         self.assertIn("integer or a UUID", missing["message"])
 
