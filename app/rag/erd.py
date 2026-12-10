@@ -325,7 +325,7 @@ def audit_sql(root: Path, name: str, record_id: str) -> dict:
 
 
 _PRINT_MARKDOWN = r'''def format_md_value(val)
-  if val.respond_to?(:strftime) && val.respond_to?(:usec)
+  text = if val.respond_to?(:strftime) && val.respond_to?(:usec)
     # Round fractional seconds to nearest hundredth (0..99)
     hundredths = (val.usec / 10_000.0).round
     if hundredths >= 100
@@ -336,6 +336,7 @@ _PRINT_MARKDOWN = r'''def format_md_value(val)
   else
     val.inspect
   end
+  text.length > 25 ? text[0, 25] : text
 end
 
 def print_md_vertical(name, data)
@@ -421,14 +422,49 @@ def print_text(name, data)
 
   print lines.map(&:lstrip).join("\n") + "\n"
   nil
+end
+
+def print_text_rows(name, data)
+  lines = ["\n=== #{name.upcase} ==="]
+
+  if data.nil?
+    lines << "(nil)"
+  else
+    records = data.respond_to?(:to_a) ? data.to_a : [data]
+    if records.empty?
+      lines << "(empty collection)"
+    else
+      columns = []
+      records.each do |record|
+        record.attributes.compact.each_key do |col|
+          columns << col unless columns.include?(col)
+        end
+      end
+      cells = records.map do |record|
+        attrs = record.attributes
+        columns.map { |col| attrs[col].nil? ? "" : format_md_value(attrs[col]).gsub(/[\r\n]+/, " ") }
+      end
+      widths = columns.each_with_index.map do |col, index|
+        [col.length, *cells.map { |row| row[index].length }].max
+      end
+      lines << columns.each_with_index.map { |col, index| col.ljust(widths[index]) }.join("  ").rstrip
+      lines << widths.map { |width| "-" * width }.join("  ")
+      cells.each do |row|
+        lines << row.each_with_index.map { |value, index| value.ljust(widths[index]) }.join("  ").rstrip
+      end
+    end
+  end
+
+  print lines.join("\n") + "\n"
+  nil
 end'''
 
 
 def rails_console(root: Path, name: str, record_id: str) -> dict:
     """Ruby that loads one row and the models a foreign key links to it.
 
-    The script defines ``print_text``, ``print_md_vertical``, and ``print_csv``, loads
-    the row with ``find_by``, and prints every variable as aligned text. A ``has_one`` or ``belongs_to`` is ``find_by``. A
+    The script defines ``print_text``, ``print_text_rows``, ``print_md_vertical``, and
+    ``print_csv``, loads the row with ``find_by``, and prints every variable as aligned text. A ``has_one`` or ``belongs_to`` is ``find_by``. A
     ``has_many`` is ``where``, so the variable holds every linked row. A
     ``has_many :through`` is left out.
     """
@@ -590,6 +626,7 @@ def _print_calls(variables: list[str]) -> str:
         "  # then copy it again and paste it into a Jira comment so it formats automatically.\n"
         "  # print_md_vertical(var_name, record)\n"
         "  # print_csv(var_name, record)\n"
+        "  # print_text_rows(var_name, record)\n"
         "  print_text(var_name, record)\n"
         "end"
     )
@@ -600,7 +637,9 @@ def _rails_note(model: str, record_id: str, through: list[str]) -> str:
         f"Console code for {model} {record_id} and the models a foreign key links to it.",
         "find_by loads one row. where loads every row of a has_many.",
         "print_text writes each variable as aligned text for a code block.",
-        "print_md_vertical and print_csv are commented out.",
+        "format_md_value keeps each value to 25 characters.",
+        "print_md_vertical, print_csv, and print_text_rows are commented out.",
+        "print_text_rows writes a header and one spaced line per record.",
         "Markdown formats in a Jira comment after the console text is copied into a text file and copied again.",
     ]
     if len(through) == 1:
