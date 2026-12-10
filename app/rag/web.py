@@ -41,7 +41,7 @@ from rag.log import logger
 from rag.plan import retrieval_model
 from rag.search import Hit, impact, retrieve
 from rag.apis import supported_apis, used_apis
-from rag.erd import audit_sql, entity_diagram, join_sql, search_columns, table_names
+from rag.erd import audit_sql, entity_diagram, join_sql, rails_console, search_columns, table_names
 from rag.sequence import sequence_diagram
 from rag.usage import Meter, Stage
 
@@ -131,6 +131,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/sequence": run_sequence,
             "/api/erd": run_erd,
             "/api/audit": run_audit,
+            "/api/rails": run_rails,
             "/api/model": run_model,
             "/api/supported": run_supported,
             "/api/used": run_used,
@@ -920,6 +921,43 @@ def run_audit(body: dict) -> tuple[int, dict]:
     found = "1 statement." if result.get("sql") else (result.get("message") or "No audit.")
     meter = Meter()
     meter.add(Stage("Write the audit", time.perf_counter() - started, note=found))
+    return 200, {
+        "repositories": [_scope(item)],
+        **result,
+        "usage": meter.as_dict(),
+    }
+
+
+def run_rails(body: dict) -> tuple[int, dict]:
+    """Ruby that loads one row and the models a foreign key links to it."""
+    repo = _optional_repo(body)
+    if not repo:
+        raise ValueError("Choose one repository")
+    focus = _optional_focus(body)
+    record_id = _audit_id(body)
+    if not focus:
+        raise ValueError("Enter a table or model")
+    try:
+        conn = connect()
+    except SystemExit as exc:
+        return 503, {"error": _failure_text(exc)}
+    try:
+        repositories = resolve_repositories(conn, repo)
+    except SystemExit as exc:
+        return 400, {"error": _failure_text(exc)}
+    finally:
+        conn.close()
+    if len(repositories) != 1:
+        raise ValueError("Choose one repository")
+    item = repositories[0]
+    root = checkout_dir(item["name"])
+    if not root.is_dir():
+        return 404, {"error": "The checkout for this repository is not on disk."}
+    started = time.perf_counter()
+    result = rails_console(root, focus, record_id)
+    found = "1 script." if result.get("code") else (result.get("message") or "No script.")
+    meter = Meter()
+    meter.add(Stage("Write the console code", time.perf_counter() - started, note=found))
     return 200, {
         "repositories": [_scope(item)],
         **result,

@@ -46,6 +46,7 @@ A written answer waits on the language model. With Ollama that wait can run to `
 - [POST /api/sequence](#post-apisequence)
 - [POST /api/erd](#post-apierd)
 - [POST /api/audit](#post-apiaudit)
+- [POST /api/rails](#post-apirails)
 - [POST /api/model](#post-apimodel)
 - [POST /api/supported](#post-apisupported)
 - [POST /api/used](#post-apiused)
@@ -638,6 +639,42 @@ Created and updated times for one row and every table a foreign key links to it.
 `sql` is a `UNION ALL`. The row itself is one part. Each linked table is another. A part reads `created_at`. A second part reads `updated_at` when that column exists, and only where it differs from `created_at`. Each other datetime or timestamp, such as `deleted_at`, `completed_at`, or `decision_date`, is a further part, and only where the value is not null. A trailing `_at` is removed from the action, so `completed_at` is `completed` and `confirmation_sent_at` is `confirmation_sent`. `decision_date` stays `decision_date`. A `date` column such as `date_of_birth` is left out, unless that column is stored as a datetime or timestamp. The statement ends with `ORDER BY Date_Time`.
 
 A table linked by one foreign key is named on its own, as in `applicants`. A table linked by more than one is named with the column, as in `users(user_id)`, `users(completed_by_id)`, and `users(deleted_by_id)`. A polymorphic link also matches the type column, such as `notable_type = 'Application'`. A `has_many :through` is left out. A linked table with no `created_at` is left out, and `note` says so.
+
+`message` is set when the name matches nothing, or the id is not an integer or a UUID. `id` is accepted as a JSON string or a JSON integer.
+
+400 when the repository, the name, or the id is missing, or a field is not text. 404 when the checkout is not on disk.
+
+## POST /api/rails
+
+Ruby that loads one row and the models a foreign key links to it. The page calls this from the Rails tab. The result is code for the Rails console. This app reads the schema from the checkout and does not run the code.
+
+```json
+{
+  "repo": "hmcts/hwf-staffapp",
+  "focus": "Application",
+  "id": "1234"
+}
+```
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `repo` | yes | One indexed repository. |
+| `focus` | yes | A table or model name, such as `Application` or `applications`. |
+| `id` | yes | The primary key of that row. An integer or a UUID. |
+
+```json
+{
+  "repositories": [],
+  "code": "application = Application.find_by(id: 1234)\napplicant = Applicant.find_by(application_id: application.id)",
+  "note": "Console code for Application 1234 and the models a foreign key links to it. find_by loads one row. where loads every row of a has_many.",
+  "message": "",
+  "table": "applications",
+  "id": "1234",
+  "usage": {}
+}
+```
+
+The first line loads the row with `find_by`. Each linked model is another line. A `belongs_to` or `has_one` uses `find_by`. A `has_many` uses `where`. A polymorphic link also matches the type column, such as `notable_type: "Application"`. A second link to the same model uses the association name, such as `completed_by` and `user`. A `has_many :through` is left out, and `note` names it.
 
 `message` is set when the name matches nothing, or the id is not an integer or a UUID. `id` is accepted as a JSON string or a JSON integer.
 

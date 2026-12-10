@@ -107,6 +107,42 @@ def code_literals(question: str) -> list[str]:
     return found
 
 
+def model_declaration_terms(question: str) -> list[str]:
+    """Names to match when the question asks which models declare one.
+
+    ``Which models have PaperTrail`` is the declaration ``has_paper_trail``, not
+    the words "models have". The name has to look like code.
+    """
+    match = _MODEL_DECLARATION.search(question or "")
+    if match is None:
+        return []
+    name = match.group(1)
+    leaf = name.split("::")[-1]
+    if not _looks_like_code_name(leaf):
+        return []
+    found = [name]
+    snake = _snake_name(leaf)
+    if snake not in {item.lower() for item in found}:
+        found.append(snake)
+    if not snake.startswith("has_"):
+        macro = f"has_{snake}"
+        if macro not in {item.lower() for item in found}:
+            found.append(macro)
+    return found
+
+
+def _looks_like_code_name(name: str) -> bool:
+    if "_" in name:
+        return len(name) >= 3
+    return bool(re.search(r"[a-z][A-Z]|[A-Z].+[A-Z]", name))
+
+
+def _snake_name(name: str) -> str:
+    step = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name)
+    step = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", step)
+    return step.lower()
+
+
 def quoted_phrases(question: str) -> list[str]:
     """Multi-word text in quotes, such as a Cucumber step."""
     found: list[str] = []
@@ -187,6 +223,13 @@ def retrieve(
     literals = code_literals(question)
     phrases = quoted_phrases(question)
     terms = literals + [phrase for phrase in phrases if phrase not in literals]
+    declared = model_declaration_terms(question)
+    if declared:
+        for term in declared:
+            if term not in terms:
+                terms.append(term)
+        if not scopes:
+            scopes = ["app/models"]
     if terms and (scopes or phrases):
         started = time.perf_counter()
         packed = literal_hits(conn, repository_ids, scopes, terms, k, excluded)
@@ -1280,6 +1323,11 @@ _PATH_SCOPE = re.compile(
 )
 _CODE_LITERAL = re.compile(
     r"\b(?:[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+|\d{3,}|[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+)\b"
+)
+_MODEL_DECLARATION = re.compile(
+    r"(?i)\b(?:which|what)\s+(?:models?|classes?)\s+"
+    r"(?:have|has|use|uses|include|includes|declare|declares)\s+"
+    r"([A-Za-z][\w:]*)"
 )
 _QUOTED_PHRASE = re.compile(r'[“"]([^"“”\n]+)[”"]')
 _REGEX_METACHAR = re.compile(r"[.\\+*?^${}()\[\]|]")

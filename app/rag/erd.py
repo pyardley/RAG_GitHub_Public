@@ -324,6 +324,158 @@ def audit_sql(root: Path, name: str, record_id: str) -> dict:
     }
 
 
+def rails_console(root: Path, name: str, record_id: str) -> dict:
+    """Ruby that loads one row and the models a foreign key links to it.
+
+    The row is ``find_by``. A ``has_one`` or ``belongs_to`` is ``find_by``. A
+    ``has_many`` is ``where``, so the variable holds every linked row. A
+    ``has_many :through`` is left out.
+    """
+    asked = " ".join((name or "").split())
+    raw_id = " ".join((record_id or "").split())
+    empty = {"code": "", "note": "", "message": "", "table": "", "id": raw_id}
+    if not asked:
+        return {**empty, "message": "Enter a table or model."}
+    literal = _ruby_id(raw_id)
+    if literal is None:
+        message = "Enter an id." if not raw_id else "Id must be an integer or a UUID."
+        return {**empty, "message": message}
+    tables, edges, _, _ = _load(root)
+    start = _match_focus(asked, tables)
+    if not start:
+        return {**empty, "message": f"No table or model named {asked}."}
+    chosen = tables[start]
+    root_class = _model_class(chosen)
+    root_var = _underscore(root_class)
+    root_key = _primary_key(chosen)
+    lines = [f"{root_var} = {root_class}.find_by({root_key}: {literal})"]
+    used = {root_var}
+    links = _audit_links(start, tables, edges)
+    for link in links:
+        other = tables.get(link.other)
+        if other is None:
+            continue
+        edge = _edge_for_link(start, link, edges)
+        many = _link_many(edge, link)
+        variable = _rails_variable(edge, link, other, many, used)
+        other_class = _model_class(other)
+        other_key = _primary_key(other)
+        if link.fk_on == "root":
+            filters = [(other_key, f"{root_var}.{link.column}")]
+        else:
+            filters = [(link.column, f"{root_var}.{root_key}")]
+            if link.type_column and link.type_values:
+                if len(link.type_values) == 1:
+                    typed = _ruby_string(link.type_values[0])
+                else:
+                    typed = "[" + ", ".join(_ruby_string(value) for value in link.type_values) + "]"
+                filters.append((link.type_column, typed))
+        method = "where" if many else "find_by"
+        args = ", ".join(f"{column}: {value}" for column, value in filters)
+        lines.append(f"{variable} = {other_class}.{method}({args})")
+    through = sorted({
+        edge.label or edge.target
+        for edge in edges
+        if edge.kind == "through" and edge.source == start
+    })
+    return {
+        "code": "\n".join(lines),
+        "note": _rails_note(root_class, raw_id, through),
+        "message": "",
+        "table": start,
+        "id": raw_id,
+    }
+
+
+def _edge_for_link(root_name: str, link: _AuditLink, edges: list[_Edge]) -> _Edge | None:
+    for edge in edges:
+        if edge.column != link.column:
+            continue
+        if link.fk_on == "root" and edge.source == root_name and edge.target == link.other:
+            return edge
+        if link.fk_on == "other" and edge.source == link.other and (
+            edge.target == root_name or edge.kind == "polymorphic"
+        ):
+            return edge
+    return None
+
+
+def _link_many(edge: _Edge | None, link: _AuditLink) -> bool:
+    if link.fk_on == "root":
+        return False
+    if edge is None:
+        return True
+    if edge.has_one and not edge.has_many:
+        return False
+    return True
+
+
+def _rails_variable(edge: _Edge | None, link: _AuditLink, other: _Table, many: bool, used: set[str]) -> str:
+    name = ""
+    if edge is not None and edge.kind != "polymorphic":
+        if link.fk_on == "root" and edge.label:
+            name = _first_name(edge.label)
+        elif link.fk_on == "other" and edge.inverse:
+            name = _first_name(edge.inverse)
+    if not name:
+        stem = _underscore(_model_class(other))
+        name = _pluralize(stem) if many else stem
+    return _unique_ruby_var(name, used, link.column)
+
+
+def _first_name(value: str) -> str:
+    return value.split(",")[0].strip()
+
+
+def _unique_ruby_var(name: str, used: set[str], column: str = "") -> str:
+    base = re.sub(r"[^0-9A-Za-z_]", "_", name).strip("_")
+    if not base or base[0].isdigit():
+        base = f"record_{base}"
+    if base not in used:
+        used.add(base)
+        return base
+    stem = column[: -len("_id")] if column.endswith("_id") else column
+    qualified = f"{base}_{stem}" if stem and stem not in base else ""
+    candidate = qualified or f"{base}_2"
+    index = 2
+    while candidate in used:
+        candidate = f"{qualified or base}_{index}"
+        index += 1
+    used.add(candidate)
+    return candidate
+
+
+def _model_class(table: _Table) -> str:
+    if table.models:
+        return table.models[0].split("::")[-1]
+    return _classify(_singularize(table.name))
+
+
+def _ruby_id(value: str) -> str | None:
+    literal = _sql_id(value)
+    if literal is None:
+        return None
+    if literal.startswith("'"):
+        return _ruby_string(value)
+    return literal
+
+
+def _ruby_string(value: str) -> str:
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _rails_note(model: str, record_id: str, through: list[str]) -> str:
+    parts = [
+        f"Console code for {model} {record_id} and the models a foreign key links to it.",
+        "find_by loads one row. where loads every row of a has_many.",
+    ]
+    if len(through) == 1:
+        parts.append(f"{through[0]} is reached through another table and is left out.")
+    elif through:
+        parts.append(f"{_english_list(through)} are reached through another table and are left out.")
+    return " ".join(parts)
+
+
 def _audit_links(root_name: str, tables: dict[str, _Table], edges: list[_Edge]) -> list[_AuditLink]:
     root = tables[root_name]
     owners = set(root.models)

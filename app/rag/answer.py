@@ -22,7 +22,7 @@ from rag.config import (
     OPENAI_BASE_URL,
     OPENAI_MODEL,
 )
-from rag.search import Hit, asks_for_features, quoted_phrases, term_pattern
+from rag.search import Hit, asks_for_features, model_declaration_terms, quoted_phrases, term_pattern
 from rag.usage import Meter, Stage, token_counts
 
 _THINK_BLOCK = re.compile(r"<think>.*?</think>\s*", re.DOTALL | re.IGNORECASE)
@@ -41,6 +41,13 @@ _PHRASE_INSTRUCTIONS = (
     "when those words appear in a passage. Matching lines are listed under the question "
     "and shown to the user before your reply. Explain each listed line, including a "
     "step definition. Do not cite a different line from the same passage."
+)
+_MODEL_LIST_INSTRUCTIONS = (
+    " The question asks which models declare a name. These passages are the model "
+    "files that contain that declaration. List every model, with its class name, "
+    "file path, and the declaration. A matching line is listed under the question. "
+    "Cite that path and line. When one model is shown, say it is the only one. "
+    "Do not add a model that is not in the passages."
 )
 _FEATURE_LIST_INSTRUCTIONS = (
     " The question asks for feature files. List each feature file once, with its "
@@ -480,6 +487,9 @@ def _with_matches(
 
 def _match_phrases(question: str, phrases: list[str] | None) -> list[str]:
     found = list(quoted_phrases(question))
+    for phrase in model_declaration_terms(question):
+        if phrase not in found:
+            found.append(phrase)
     for phrase in phrases or []:
         cleaned = " ".join(phrase.split())
         if cleaned and cleaned not in found:
@@ -503,6 +513,8 @@ def _query_instructions(
         return _QUERY_INSTRUCTIONS + _TESTING_INSTRUCTIONS
     if draft:
         return _QUERY_INSTRUCTIONS + _DRAFT_INSTRUCTIONS
+    if model_declaration_terms(question):
+        return _QUERY_INSTRUCTIONS + _MODEL_LIST_INSTRUCTIONS
     if quoted_phrases(question):
         return _QUERY_INSTRUCTIONS + _PHRASE_INSTRUCTIONS
     if asks_for_features(question):

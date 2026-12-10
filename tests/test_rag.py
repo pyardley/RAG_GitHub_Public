@@ -44,9 +44,9 @@ from rag.features import behaviour_text, gherkin_lines, is_drafting_request, mat
 from rag.chunker import find_blocks
 from rag.history import HistoryError, file_history
 from rag.testing import command_phrases, resolve_feature_paths, retrieve_testing
-from rag.erd import audit_sql, entity_diagram, join_sql, search_columns
+from rag.erd import audit_sql, entity_diagram, join_sql, rails_console, search_columns
 from rag.apis import supported_apis, used_apis
-from rag.web import Handler, _attach_flow_urls, _progress_view, github_blob_url, public_status, run_audit, run_erd, run_features, run_flow, run_history, run_impact, run_model, run_query, run_sequence, run_supported, run_testing, run_used, start_ingest
+from rag.web import Handler, _attach_flow_urls, _progress_view, github_blob_url, public_status, run_audit, run_erd, run_features, run_flow, run_history, run_impact, run_model, run_query, run_rails, run_sequence, run_supported, run_testing, run_used, start_ingest
 from rag.sequence import sequence_diagram
 from unittest.mock import patch
 
@@ -64,6 +64,7 @@ from rag.search import (
     _rerank_query_hits,
     code_literals,
     merge_hits,
+    model_declaration_terms,
     postgres_pattern,
     term_pattern,
     _drop_excluded,
@@ -1479,6 +1480,47 @@ class PlanTest(unittest.TestCase):
         ))
         self.assertFalse(path_in_scope("app/models_extra/fee.rb", ["app/models"]))
 
+    def test_which_models_have_a_name_searches_its_declaration(self):
+        question = "Which models have PaperTrail"
+        self.assertEqual(
+            model_declaration_terms(question),
+            ["PaperTrail", "paper_trail", "has_paper_trail"],
+        )
+        self.assertEqual(model_declaration_terms("Which models have savings?"), [])
+        self.assertIn("the only one", _query_instructions(question, []))
+        hit = Hit(
+            1, "hmcts/hwf-staffapp", "app/models/application.rb",
+            1, 69, "Application", "class", "class Application\n  has_paper_trail\n", 1.0,
+        )
+        seen = {}
+
+        def fake_literal(_conn, _repos, scopes, terms, _k, _excluded):
+            seen["scopes"] = scopes
+            seen["terms"] = terms
+            return [hit], 0.01, False
+
+        def fail_if_planned(*_args, **_kwargs):
+            raise AssertionError("planner should not run")
+
+        with (
+            patch("rag.search.literal_hits", side_effect=fake_literal),
+            patch("rag.plan.search_queries", side_effect=fail_if_planned),
+        ):
+            hits, _queries, truncated = retrieve(None, [1], question, 12, Meter())
+        self.assertEqual(hits, [hit])
+        self.assertFalse(truncated)
+        self.assertEqual(seen["scopes"], ["app/models"])
+        self.assertIn("has_paper_trail", seen["terms"])
+        source = "class Application\n  # paranoia\n  acts_as_paranoid\n\n  has_paper_trail\n"
+        located = Hit(
+            2, "hmcts/hwf-staffapp", "app/models/application.rb",
+            1, 5, "Application", "class", source, 1.0,
+        )
+        self.assertEqual(
+            matching_lines(question, [located]),
+            [("app/models/application.rb", 5, "has_paper_trail")],
+        )
+
     def test_retrieve_stops_at_the_literal_search(self):
         question = "look under /app for text 4250"
         hit = Hit(
@@ -2263,6 +2305,11 @@ class WebTest(unittest.TestCase):
             self.assertIn(">ERD</button>", page)
             self.assertIn('data-mode="audit"', page)
             self.assertIn(">Audit</button>", page)
+            self.assertIn('data-mode="rails"', page)
+            self.assertIn(">Rails</button>", page)
+            self.assertIn("function renderRails", page)
+            self.assertIn("Writing the console code…", page)
+            self.assertIn("A has_many uses where", page)
             self.assertIn('id="audit-id"', page)
             self.assertIn('placeholder="42"', page)
             self.assertIn("function renderAudit", page)
@@ -5100,6 +5147,84 @@ class ErdTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("users(user_id)", payload["sql"])
         self.assertEqual(payload["id"], "42")
+        self.assertIn("usage", payload)
+
+    def test_rails_console_loads_the_row_and_each_linked_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_audit_checkout(root)
+            script = rails_console(root, "Application", "1234")
+        self.assertEqual(script["message"], "")
+        self.assertEqual(script["code"], "\n".join([
+            "application = Application.find_by(id: 1234)",
+            "applicants = Applicant.where(application_id: application.id)",
+            'evidences = Evidence.where(notable_id: application.id, notable_type: "Application")',
+            "feedbacks = Feedback.where(application_id: application.id)",
+            "office_jurisdictions = OfficeJurisdiction.where(application_id: application.id)",
+            "office = Office.find_by(id: application.office_id)",
+            "completed_by = User.find_by(id: application.completed_by_id)",
+            "deleted_by = User.find_by(id: application.deleted_by_id)",
+            "user = User.find_by(id: application.user_id)",
+        ]))
+        self.assertNotIn("= Jurisdiction.", script["code"])
+        self.assertIn("jurisdictions is reached through another table and is left out", script["note"])
+
+    def test_rails_console_uses_find_by_for_one_child(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, "db/schema.rb", """
+              create_table "applications" do |t|
+                t.datetime "created_at", null: false
+              end
+              create_table "evidence_checks" do |t|
+                t.bigint "application_id"
+                t.datetime "created_at", null: false
+              end
+            """)
+            _write(root, "app/models/application.rb", """
+              class Application < ApplicationRecord
+                has_one :evidence_check
+              end
+            """)
+            _write(root, "app/models/evidence_check.rb", """
+              class EvidenceCheck < ApplicationRecord
+                belongs_to :application
+              end
+            """)
+            script = rails_console(root, "Application", "1234")
+            missing = rails_console(root, "Application", "42; drop")
+        self.assertEqual(script["code"], "\n".join([
+            "application = Application.find_by(id: 1234)",
+            "evidence_check = EvidenceCheck.find_by(application_id: application.id)",
+        ]))
+        self.assertEqual(missing["code"], "")
+        self.assertIn("integer or a UUID", missing["message"])
+
+    def test_the_page_writes_the_rails_console(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_audit_checkout(root)
+            repo = {
+                "id": 1,
+                "name": "hmcts/hwf-staffapp",
+                "branch": "master",
+                "commit_sha": "abc123def456",
+            }
+
+            class Conn:
+                def close(self):
+                    return None
+
+            with (
+                patch("rag.web.connect", return_value=Conn()),
+                patch("rag.web.resolve_repositories", return_value=[repo]),
+                patch("rag.web.checkout_dir", return_value=root),
+            ):
+                status, payload = run_rails({"repo": "hmcts/hwf-staffapp", "focus": "Application", "id": "1234"})
+                with self.assertRaises(ValueError):
+                    run_rails({"repo": "hmcts/hwf-staffapp", "focus": "Application"})
+        self.assertEqual(status, 200)
+        self.assertIn("application = Application.find_by(id: 1234)", payload["code"])
         self.assertIn("usage", payload)
 
 
