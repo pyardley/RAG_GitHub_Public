@@ -333,13 +333,49 @@ _PRINT_MARKDOWN = r'''def format_md_value(val)
       hundredths = 0
     end
     "#{val.strftime('%Y-%m-%d %H:%M:%S')}.#{format('%02d', hundredths)}"
+  elsif defined?(BigDecimal) && val.is_a?(BigDecimal)
+    format_md_number(val)
   else
     val.inspect
   end
   text.length > 25 ? text[0, 25] : text
 end
 
-def print_md_vertical(name, data)
+def format_md_number(val)
+  text = val.to_s("F")
+  sign = text.start_with?("-") ? "-" : ""
+  text = text.delete_prefix("-")
+  whole, frac = text.split(".", 2)
+  frac = frac.to_s.sub(/0+\z/, "")
+  grouped = whole.gsub(/\B(?=(?:\d{3})+\z)/, ",")
+  frac.empty? ? "#{sign}#{grouped}" : "#{sign}#{grouped}.#{frac}"
+end
+
+def md_columns(record, columns)
+  attrs = record.attributes
+  if columns.nil?
+    attrs.compact.keys
+  else
+    columns.map(&:to_s).select { |col| attrs.key?(col) }
+  end
+end
+
+def md_table_columns(records, columns)
+  if columns.nil?
+    names = []
+    records.each do |record|
+      record.attributes.compact.each_key { |col| names << col unless names.include?(col) }
+    end
+    names
+  else
+    present = records.flat_map { |record| record.attributes.keys }
+    columns.map(&:to_s).select { |col| present.include?(col) }
+  end
+end
+
+def print_md_vertical(name, data, columns = nil)
+  # print_md_vertical(name, data)
+  # print_md_vertical(name, data, %w[id reference])
   lines = ["\n=== #{name.upcase} ==="]
 
   if data.nil?
@@ -353,7 +389,8 @@ def print_md_vertical(name, data)
         lines << "Record ##{idx + 1}" if records.size > 1
         lines << "| Attribute | Value |"
         lines << "| --- | --- |"
-        record.attributes.compact.each do |col, val|
+        md_columns(record, columns).each do |col|
+          val = record.attributes[col]
           clean_val = format_md_value(val).gsub("|", "\\|").gsub(/[\r\n]+/, " ")
           lines << "| #{col} | #{clean_val} |"
         end
@@ -365,7 +402,9 @@ def print_md_vertical(name, data)
   nil
 end
 
-def print_csv(name, data)
+def print_csv(name, data, columns = nil)
+  # print_csv(name, data)
+  # print_csv(name, data, %w[id reference])
   require "csv"
   lines = ["\n=== #{name.upcase} ==="]
 
@@ -376,16 +415,11 @@ def print_csv(name, data)
     if records.empty?
       lines << "(empty collection)"
     else
-      columns = []
-      records.each do |record|
-        record.attributes.compact.each_key do |col|
-          columns << col unless columns.include?(col)
-        end
-      end
-      lines << CSV.generate_line(columns).chomp
+      chosen = md_table_columns(records, columns)
+      lines << CSV.generate_line(chosen).chomp
       records.each do |record|
         attrs = record.attributes
-        values = columns.map { |col| attrs[col].nil? ? nil : format_md_value(attrs[col]) }
+        values = chosen.map { |col| attrs[col].nil? ? nil : format_md_value(attrs[col]) }
         lines << CSV.generate_line(values).chomp
       end
     end
@@ -395,7 +429,9 @@ def print_csv(name, data)
   nil
 end
 
-def print_text(name, data)
+def print_text(name, data, columns = nil)
+  # print_text(name, data)
+  # print_text(name, data, %w[id reference])
   lines = ["\n=== #{name.upcase} ==="]
 
   if data.nil?
@@ -407,7 +443,8 @@ def print_text(name, data)
     else
       records.each_with_index do |record, idx|
         lines << "Record ##{idx + 1}" if records.size > 1
-        rows = record.attributes.compact.map do |col, val|
+        rows = md_columns(record, columns).map do |col|
+          val = record.attributes[col]
           [col.to_s, format_md_value(val).gsub(/[\r\n]+/, " ")]
         end
         width = (["Attribute"] + rows.map(&:first)).map(&:length).max
@@ -424,7 +461,9 @@ def print_text(name, data)
   nil
 end
 
-def print_text_rows(name, data)
+def print_text_rows(name, data, columns = nil)
+  # print_text_rows(name, data)
+  # print_text_rows(name, data, %w[id reference])
   lines = ["\n=== #{name.upcase} ==="]
 
   if data.nil?
@@ -434,20 +473,15 @@ def print_text_rows(name, data)
     if records.empty?
       lines << "(empty collection)"
     else
-      columns = []
-      records.each do |record|
-        record.attributes.compact.each_key do |col|
-          columns << col unless columns.include?(col)
-        end
-      end
+      chosen = md_table_columns(records, columns)
       cells = records.map do |record|
         attrs = record.attributes
-        columns.map { |col| attrs[col].nil? ? "" : format_md_value(attrs[col]).gsub(/[\r\n]+/, " ") }
+        chosen.map { |col| attrs[col].nil? ? "" : format_md_value(attrs[col]).gsub(/[\r\n]+/, " ") }
       end
-      widths = columns.each_with_index.map do |col, index|
+      widths = chosen.each_with_index.map do |col, index|
         [col.length, *cells.map { |row| row[index].length }].max
       end
-      lines << columns.each_with_index.map { |col, index| col.ljust(widths[index]) }.join("  ").rstrip
+      lines << chosen.each_with_index.map { |col, index| col.ljust(widths[index]) }.join("  ").rstrip
       lines << widths.map { |width| "-" * width }.join("  ")
       cells.each do |row|
         lines << row.each_with_index.map { |value, index| value.ljust(widths[index]) }.join("  ").rstrip
@@ -460,22 +494,22 @@ def print_text_rows(name, data)
 end'''
 
 
-def rails_console(root: Path, name: str, record_id: str) -> dict:
+def rails_console(root: Path, name: str, reference: str) -> dict:
     """Ruby that loads one row and the models a foreign key links to it.
 
     The script defines ``print_text``, ``print_text_rows``, ``print_md_vertical``, and
-    ``print_csv``, loads the row with ``find_by``, and prints every variable as aligned text. A ``has_one`` or ``belongs_to`` is ``find_by``. A
+    ``print_csv``, loads the row with ``find_by(reference:)``, and prints every variable as aligned text. A ``has_one`` or ``belongs_to`` is ``find_by``. A
     ``has_many`` is ``where``, so the variable holds every linked row. A
     ``has_many :through`` is left out.
     """
     asked = " ".join((name or "").split())
-    raw_id = " ".join((record_id or "").split())
-    empty = {"code": "", "note": "", "message": "", "table": "", "id": raw_id}
+    raw_reference = " ".join((reference or "").split())
+    empty = {"code": "", "note": "", "message": "", "table": "", "reference": raw_reference}
     if not asked:
         return {**empty, "message": "Enter a table or model."}
-    literal = _ruby_id(raw_id)
+    literal = _ruby_reference(raw_reference)
     if literal is None:
-        message = "Enter an id." if not raw_id else "Id must be an integer or a UUID."
+        message = "Enter a reference." if not raw_reference else "Reference must be text."
         return {**empty, "message": message}
     tables, edges, _, _ = _load(root)
     start = _match_focus(asked, tables)
@@ -485,7 +519,7 @@ def rails_console(root: Path, name: str, record_id: str) -> dict:
     root_class = _model_class(chosen)
     root_var = _underscore(root_class)
     root_key = _primary_key(chosen)
-    lines = [f"{root_var} = {root_class}.find_by({root_key}: {literal})"]
+    lines = [f"{root_var} = {root_class}.find_by(reference: {literal})"]
     variables = [root_var]
     used = {root_var}
     links = _audit_links(start, tables, edges)
@@ -519,10 +553,10 @@ def rails_console(root: Path, name: str, record_id: str) -> dict:
     })
     return {
         "code": "\n\n".join([_PRINT_MARKDOWN, "\n".join(lines), _print_calls(variables)]),
-        "note": _rails_note(root_class, raw_id, through),
+        "note": _rails_note(root_class, raw_reference, through),
         "message": "",
         "table": start,
-        "id": raw_id,
+        "reference": raw_reference,
     }
 
 
@@ -590,6 +624,12 @@ def _model_class(table: _Table) -> str:
     return _classify(_singularize(table.name))
 
 
+def _ruby_reference(value: str) -> str | None:
+    if not value or len(value) > 80 or any(ord(char) < 32 for char in value):
+        return None
+    return _ruby_string(value)
+
+
 def _ruby_id(value: str) -> str | None:
     literal = _sql_id(value)
     if literal is None:
@@ -637,7 +677,9 @@ def _rails_note(model: str, record_id: str, through: list[str]) -> str:
         f"Console code for {model} {record_id} and the models a foreign key links to it.",
         "find_by loads one row. where loads every row of a has_many.",
         "print_text writes each variable as aligned text for a code block.",
+        "Each printer prints every column unless a column list is passed, such as %w[id reference].",
         "format_md_value keeps each value to 25 characters.",
+        "A decimal such as 0.16e5 is written as 16,000.",
         "print_md_vertical, print_csv, and print_text_rows are commented out.",
         "print_text_rows writes a header and one spaced line per record.",
         "Markdown formats in a Jira comment after the console text is copied into a text file and copied again.",

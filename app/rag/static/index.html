@@ -654,7 +654,7 @@
       <label id="block-wrap" hidden>Block
         <input id="history-block" type="text" placeholder="address_lookup_access_token" autocomplete="off">
       </label>
-      <label id="audit-wrap" hidden>Id
+      <label id="audit-wrap" hidden><span id="audit-caption">Id</span>
         <input id="audit-id" type="text" placeholder="42" autocomplete="off">
       </label>
       <div id="erd-join-wrap" hidden>
@@ -773,7 +773,7 @@
         button: "Show",
         answer: false,
         k: false,
-        hint: "Enter a table or model, such as Application, and an id. The result is Ruby for the Rails console. It defines print_text, print_text_rows, print_md_vertical, and print_csv, loads the row with find_by, and loads each model linked by a foreign key. A belongs_to or has_one uses find_by. A has_many uses where, so the variable holds every linked row. A has_many through another table is left out. Each value is limited to 25 characters. The script ends by printing every variable as aligned text for a code block. The markdown, CSV, and header-row calls are commented out. Markdown formats in a Jira comment after the console text is copied into a text file and copied again. Copy the code and paste it into the console."
+        hint: "Enter a table or model, such as Application, and a reference such as PA26-000723. The result is Ruby for the Rails console. It defines print_text, print_text_rows, print_md_vertical, and print_csv, loads the row with find_by(reference:), and loads each model linked by a foreign key. A belongs_to or has_one uses find_by. A has_many uses where, so the variable holds every linked row. A has_many through another table is left out. Each value is limited to 25 characters. A decimal such as 0.16e5 is written as 16,000. Each printer prints every column unless a column list is passed, such as %w[id reference]. The script ends by printing every variable as aligned text for a code block. The markdown, CSV, and header-row calls are commented out. Markdown formats in a Jira comment after the console text is copied into a text file and copied again. Copy the code and paste it into the console."
       },
       model: {
         label: "Column or type",
@@ -1270,6 +1270,8 @@
       document.querySelector("#prompt-label").hidden = spec.prompt === false;
       document.querySelector("#block-wrap").hidden = next !== "history";
       document.querySelector("#audit-wrap").hidden = next !== "audit" && next !== "rails";
+      document.querySelector("#audit-caption").textContent = next === "rails" ? "Reference" : "Id";
+      document.querySelector("#audit-id").placeholder = next === "rails" ? "PA26-000723" : "42";
       document.querySelector("#erd-join-wrap").hidden = next !== "erd";
       if (next === "erd") loadErdTables();
       document.querySelector("#flow-open-row").hidden = next !== "flow";
@@ -1696,7 +1698,7 @@
         return;
       }
       if ((requested === "audit" || requested === "rails") && !auditId) {
-        setTabStatus(requested, "Enter an id", true);
+        setTabStatus(requested, requested === "rails" ? "Enter a reference" : "Enter an id", true);
         go.disabled = false;
         return;
       }
@@ -1723,9 +1725,13 @@
       }
       else if (requested === "flow") payload.start = asked.trim();
       else if (requested === "erd") payload.focus = asked.trim();
-      else if (requested === "audit" || requested === "rails") {
+      else if (requested === "audit") {
         payload.focus = asked.trim();
         payload.id = document.querySelector("#audit-id").value.trim();
+      }
+      else if (requested === "rails") {
+        payload.focus = asked.trim();
+        payload.reference = document.querySelector("#audit-id").value.trim();
       }
       else if (requested === "model") payload.query = asked.trim();
       else if (requested === "supported" || requested === "used") payload.name = asked.trim();

@@ -652,7 +652,7 @@ Ruby that loads one row and the models a foreign key links to it. The page calls
 {
   "repo": "hmcts/hwf-staffapp",
   "focus": "Application",
-  "id": "1234"
+  "reference": "PA26-000723"
 }
 ```
 
@@ -660,25 +660,25 @@ Ruby that loads one row and the models a foreign key links to it. The page calls
 | --- | --- | --- |
 | `repo` | yes | One indexed repository. |
 | `focus` | yes | A table or model name, such as `Application` or `applications`. |
-| `id` | yes | The primary key of that row. An integer or a UUID. |
+| `reference` | yes | The `reference` of that row, such as `PA26-000723`. |
 
 ```json
 {
   "repositories": [],
-  "code": "application = Application.find_by(id: 1234)\napplicant = Applicant.find_by(application_id: application.id)",
-  "note": "Console code for Application 1234 and the models a foreign key links to it. find_by loads one row. where loads every row of a has_many.",
+  "code": "application = Application.find_by(reference: \"PA26-000723\")\napplicant = Applicant.find_by(application_id: application.id)",
+  "note": "Console code for Application PA26-000723 and the models a foreign key links to it. find_by loads one row. where loads every row of a has_many.",
   "message": "",
   "table": "applications",
-  "id": "1234",
+  "reference": "PA26-000723",
   "usage": {}
 }
 ```
 
-The script starts with `format_md_value`, `print_md_vertical`, `print_csv`, `print_text`, and `print_text_rows`. `format_md_value` keeps each value to 25 characters, so a long field such as `encrypted_password` or `current_sign_in_ip` is cut short. `print_text` writes one variable as aligned text that stays lined up inside a code block. `print_text_rows` writes a header and one spaced line per record. `print_md_vertical` writes a markdown table, and `print_csv` writes CSV. All of them keep the `=== APPLICATION ===` heading and format values with `format_md_value`. The next lines load the row with `find_by`, then each linked model. A `belongs_to` or `has_one` uses `find_by`. A `has_many` uses `where`. A polymorphic link also matches the type column, such as `notable_type: "Application"`. A second link to the same model uses the association name, such as `completed_by` and `user`. A `has_many :through` is left out, and `note` names it. The script ends by calling `print_text` for every variable it assigned. The `print_md_vertical`, `print_csv`, and `print_text_rows` calls are commented out. A comment there says that markdown formats in a Jira comment after the console text is copied into a text file and copied again.
+The script starts with `format_md_value`, `print_md_vertical`, `print_csv`, `print_text`, and `print_text_rows`. `format_md_value` keeps each value to 25 characters, so a long field such as `encrypted_password` or `current_sign_in_ip` is cut short. A decimal such as `0.16e5` is written as `16,000`. `print_text` writes one variable as aligned text that stays lined up inside a code block. `print_text_rows` writes a header and one spaced line per record. `print_md_vertical` writes a markdown table, and `print_csv` writes CSV. All of them keep the `=== APPLICATION ===` heading and format values with `format_md_value`. Each printer prints every column when called with the name and the record. Pass a column list to print only those columns, as in `print_text(name, data, %w[id reference])`. Both calls are commented inside each printer. The next lines load the row with `find_by(reference:)`, then each linked model. A linked model still uses the row's id, as in `application.id`. A `belongs_to` or `has_one` uses `find_by`. A `has_many` uses `where`. A polymorphic link also matches the type column, such as `notable_type: "Application"`. A second link to the same model uses the association name, such as `completed_by` and `user`. A `has_many :through` is left out, and `note` names it. The script ends by calling `print_text` for every variable it assigned. The `print_md_vertical`, `print_csv`, and `print_text_rows` calls are commented out. A comment there says that markdown formats in a Jira comment after the console text is copied into a text file and copied again.
 
-`message` is set when the name matches nothing, or the id is not an integer or a UUID. `id` is accepted as a JSON string or a JSON integer.
+`message` is set when the name matches nothing, or the reference is empty or not a single line of text. `reference` is a JSON string.
 
-400 when the repository, the name, or the id is missing, or a field is not text. 404 when the checkout is not on disk.
+400 when the repository, the name, or the reference is missing, or a field is not text. 404 when the checkout is not on disk.
 
 ## POST /api/model
 

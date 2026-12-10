@@ -934,7 +934,7 @@ def run_rails(body: dict) -> tuple[int, dict]:
     if not repo:
         raise ValueError("Choose one repository")
     focus = _optional_focus(body)
-    record_id = _audit_id(body)
+    reference = _rails_reference(body)
     if not focus:
         raise ValueError("Enter a table or model")
     try:
@@ -954,7 +954,7 @@ def run_rails(body: dict) -> tuple[int, dict]:
     if not root.is_dir():
         return 404, {"error": "The checkout for this repository is not on disk."}
     started = time.perf_counter()
-    result = rails_console(root, focus, record_id)
+    result = rails_console(root, focus, reference)
     found = "1 script." if result.get("code") else (result.get("message") or "No script.")
     meter = Meter()
     meter.add(Stage("Write the console code", time.perf_counter() - started, note=found))
@@ -963,6 +963,20 @@ def run_rails(body: dict) -> tuple[int, dict]:
         **result,
         "usage": meter.as_dict(),
     }
+
+
+def _rails_reference(body: dict) -> str:
+    value = body.get("reference", "")
+    if value is None or value == "":
+        raise ValueError("Enter a reference")
+    if isinstance(value, bool) or not isinstance(value, str):
+        raise ValueError("Reference must be text")
+    text = " ".join(value.split())
+    if not text:
+        raise ValueError("Enter a reference")
+    if len(text) > 80:
+        raise ValueError("Reference is too long")
+    return text
 
 
 def _audit_id(body: dict) -> str:

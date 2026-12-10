@@ -2310,6 +2310,8 @@ class WebTest(unittest.TestCase):
             self.assertIn("function renderRails", page)
             self.assertIn("Writing the console code…", page)
             self.assertIn("A has_many uses where", page)
+            self.assertIn("PA26-000723", page)
+            self.assertIn("Enter a reference", page)
             self.assertIn('id="audit-id"', page)
             self.assertIn('placeholder="42"', page)
             self.assertIn("function renderAudit", page)
@@ -5153,10 +5155,11 @@ class ErdTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _write_audit_checkout(root)
-            script = rails_console(root, "Application", "1234")
+            script = rails_console(root, "Application", "PA26-000723")
         self.assertEqual(script["message"], "")
+        self.assertEqual(script["reference"], "PA26-000723")
         assignments = "\n".join([
-            "application = Application.find_by(id: 1234)",
+            'application = Application.find_by(reference: "PA26-000723")',
             "applicants = Applicant.where(application_id: application.id)",
             'evidences = Evidence.where(notable_id: application.id, notable_type: "Application")',
             "feedbacks = Feedback.where(application_id: application.id)",
@@ -5168,15 +5171,22 @@ class ErdTest(unittest.TestCase):
         ])
         self.assertIn("\n\n" + assignments + "\n\n", script["code"])
         self.assertTrue(script["code"].startswith("def format_md_value(val)\n"))
-        self.assertIn("def print_md_vertical(name, data)\n", script["code"])
-        self.assertIn("def print_csv(name, data)\n", script["code"])
-        self.assertIn("def print_text(name, data)\n", script["code"])
-        self.assertIn("def print_text_rows(name, data)\n", script["code"])
+        self.assertIn("def print_md_vertical(name, data, columns = nil)\n", script["code"])
+        self.assertIn("def print_csv(name, data, columns = nil)\n", script["code"])
+        self.assertIn("def print_text(name, data, columns = nil)\n", script["code"])
+        self.assertIn("def print_text_rows(name, data, columns = nil)\n", script["code"])
+        for printer in ("print_md_vertical", "print_csv", "print_text", "print_text_rows"):
+            self.assertIn(f"# {printer}(name, data)\n", script["code"])
+            self.assertIn(f"# {printer}(name, data, %w[id reference])\n", script["code"])
         self.assertNotIn("def print_record", script["code"])
         self.assertIn("text.length > 25 ? text[0, 25] : text", script["code"])
+        self.assertIn("defined?(BigDecimal) && val.is_a?(BigDecimal)", script["code"])
+        self.assertIn('val.to_s("F")', script["code"])
+        self.assertIn(r'whole.gsub(/\B(?=(?:\d{3})+\z)/, ",")', script["code"])
         self.assertEqual(script["code"].count('lines = ["\\n=== #{name.upcase} ==="]'), 4)
         self.assertIn(r'format_md_value(val).gsub("|", "\\|")', script["code"])
         self.assertIn("attrs[col].nil? ? nil : format_md_value(attrs[col])", script["code"])
+        self.assertIn("Each printer prints every column unless a column list is passed", script["note"])
         self.assertIn(r'format_md_value(val).gsub(/[\r\n]+/, " ")', script["code"])
         self.assertIn("col.ljust(width)", script["code"])
         self.assertTrue(script["code"].endswith("\n".join([
@@ -5195,6 +5205,7 @@ class ErdTest(unittest.TestCase):
         ])))
         self.assertIn("print_text writes each variable as aligned text", script["note"])
         self.assertIn("format_md_value keeps each value to 25 characters", script["note"])
+        self.assertIn("0.16e5 is written as 16,000", script["note"])
         self.assertIn("print_text_rows writes a header", script["note"])
         self.assertNotIn("= Jurisdiction.", script["code"])
         self.assertIn("jurisdictions is reached through another table and is left out", script["note"])
@@ -5221,10 +5232,11 @@ class ErdTest(unittest.TestCase):
                 belongs_to :application
               end
             """)
-            script = rails_console(root, "Application", "1234")
-            missing = rails_console(root, "Application", "42; drop")
+            script = rails_console(root, "Application", "PA26-000723")
+            missing = rails_console(root, "Application", "")
+            quoted = rails_console(root, "Application", 'say "hi"')
         self.assertIn(
-            "\n\napplication = Application.find_by(id: 1234)\n"
+            '\n\napplication = Application.find_by(reference: "PA26-000723")\n'
             "evidence_check = EvidenceCheck.find_by(application_id: application.id)\n\n",
             script["code"],
         )
@@ -5242,7 +5254,8 @@ class ErdTest(unittest.TestCase):
             "end",
         ])))
         self.assertEqual(missing["code"], "")
-        self.assertIn("integer or a UUID", missing["message"])
+        self.assertIn("Enter a reference", missing["message"])
+        self.assertIn('reference: "say \\"hi\\""', quoted["code"])
 
     def test_the_page_writes_the_rails_console(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -5264,11 +5277,14 @@ class ErdTest(unittest.TestCase):
                 patch("rag.web.resolve_repositories", return_value=[repo]),
                 patch("rag.web.checkout_dir", return_value=root),
             ):
-                status, payload = run_rails({"repo": "hmcts/hwf-staffapp", "focus": "Application", "id": "1234"})
+                status, payload = run_rails({"repo": "hmcts/hwf-staffapp", "focus": "Application", "reference": "PA26-000723"})
                 with self.assertRaises(ValueError):
                     run_rails({"repo": "hmcts/hwf-staffapp", "focus": "Application"})
+                with self.assertRaises(ValueError):
+                    run_rails({"repo": "hmcts/hwf-staffapp", "focus": "Application", "reference": 1234})
         self.assertEqual(status, 200)
-        self.assertIn("application = Application.find_by(id: 1234)", payload["code"])
+        self.assertIn('application = Application.find_by(reference: "PA26-000723")', payload["code"])
+        self.assertEqual(payload["reference"], "PA26-000723")
         self.assertIn("usage", payload)
 
 
