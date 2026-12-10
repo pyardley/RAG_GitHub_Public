@@ -5167,19 +5167,31 @@ class ErdTest(unittest.TestCase):
             "user = User.find_by(id: application.user_id)",
         ])
         self.assertIn("\n\n" + assignments + "\n\n", script["code"])
-        self.assertTrue(script["code"].startswith("def print_record(name, data)\n"))
-        self.assertIn('puts "\\n=== #{name.upcase} ==="', script["code"])
-        self.assertIn('return puts "(nil)" if data.nil?', script["code"])
-        self.assertIn('printf "%-#{width}s | %s\\n", col, val.inspect', script["code"])
+        self.assertTrue(script["code"].startswith("def format_md_value(val)\n"))
+        self.assertIn("def print_md_vertical(name, data)\n", script["code"])
+        self.assertIn("def print_csv(name, data)\n", script["code"])
+        self.assertIn("def print_text(name, data)\n", script["code"])
+        self.assertNotIn("def print_record", script["code"])
+        self.assertEqual(script["code"].count('lines = ["\\n=== #{name.upcase} ==="]'), 3)
+        self.assertIn(r'format_md_value(val).gsub("|", "\\|")', script["code"])
+        self.assertIn("attrs[col].nil? ? nil : format_md_value(attrs[col])", script["code"])
+        self.assertIn(r'format_md_value(val).gsub(/[\r\n]+/, " ")', script["code"])
+        self.assertIn("col.ljust(width)", script["code"])
         self.assertTrue(script["code"].endswith("\n".join([
             "%i[",
             "  application applicants evidences feedbacks office_jurisdictions office",
             "  completed_by deleted_by user",
             "].each do |var_name|",
-            "  print_record(var_name, binding.local_variable_get(var_name))",
+            "  record = binding.local_variable_get(var_name)",
+            "  # To get md output to work, copy the text from the console into a text file,",
+            "  # then copy it again and paste it into a Jira comment so it formats automatically.",
+            "  # print_md_vertical(var_name, record)",
+            "  # print_csv(var_name, record)",
+            "  print_text(var_name, record)",
             "end",
         ])))
-        self.assertIn("print_record writes the attributes", script["note"])
+        self.assertIn("print_text writes each variable as aligned text", script["note"])
+        self.assertIn("print_md_vertical and print_csv are commented out", script["note"])
         self.assertNotIn("= Jurisdiction.", script["code"])
         self.assertIn("jurisdictions is reached through another table and is left out", script["note"])
 
@@ -5216,7 +5228,12 @@ class ErdTest(unittest.TestCase):
             "%i[",
             "  application evidence_check",
             "].each do |var_name|",
-            "  print_record(var_name, binding.local_variable_get(var_name))",
+            "  record = binding.local_variable_get(var_name)",
+            "  # To get md output to work, copy the text from the console into a text file,",
+            "  # then copy it again and paste it into a Jira comment so it formats automatically.",
+            "  # print_md_vertical(var_name, record)",
+            "  # print_csv(var_name, record)",
+            "  print_text(var_name, record)",
             "end",
         ])))
         self.assertEqual(missing["code"], "")

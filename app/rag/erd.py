@@ -324,32 +324,111 @@ def audit_sql(root: Path, name: str, record_id: str) -> dict:
     }
 
 
-_PRINT_RECORD = """\
-def print_record(name, data)
-  puts "\\n=== #{name.upcase} ==="
-  return puts "(nil)" if data.nil?
+_PRINT_MARKDOWN = r'''def format_md_value(val)
+  if val.respond_to?(:strftime) && val.respond_to?(:usec)
+    # Round fractional seconds to nearest hundredth (0..99)
+    hundredths = (val.usec / 10_000.0).round
+    if hundredths >= 100
+      val = val.change(usec: 0) + 1
+      hundredths = 0
+    end
+    "#{val.strftime('%Y-%m-%d %H:%M:%S')}.#{format('%02d', hundredths)}"
+  else
+    val.inspect
+  end
+end
 
-  records = data.respond_to?(:to_a) ? data.to_a : [data]
-  return puts "(empty collection)" if records.empty?
+def print_md_vertical(name, data)
+  lines = ["\n=== #{name.upcase} ==="]
 
-  records.each_with_index do |record, idx|
-    puts "--- Record ##{idx + 1} (#{record.class.name}) ---" if records.size > 1
-    attrs = record.attributes
-    width = attrs.keys.map(&:length).max || 10
-
-    attrs.each do |col, val|
-      printf "%-#{width}s | %s\\n", col, val.inspect
+  if data.nil?
+    lines << "(nil)"
+  else
+    records = data.respond_to?(:to_a) ? data.to_a : [data]
+    if records.empty?
+      lines << "(empty collection)"
+    else
+      records.each_with_index do |record, idx|
+        lines << "Record ##{idx + 1}" if records.size > 1
+        lines << "| Attribute | Value |"
+        lines << "| --- | --- |"
+        record.attributes.compact.each do |col, val|
+          clean_val = format_md_value(val).gsub("|", "\\|").gsub(/[\r\n]+/, " ")
+          lines << "| #{col} | #{clean_val} |"
+        end
+      end
     end
   end
+
+  print lines.map(&:lstrip).join("\n") + "\n"
   nil
-end"""
+end
+
+def print_csv(name, data)
+  require "csv"
+  lines = ["\n=== #{name.upcase} ==="]
+
+  if data.nil?
+    lines << "(nil)"
+  else
+    records = data.respond_to?(:to_a) ? data.to_a : [data]
+    if records.empty?
+      lines << "(empty collection)"
+    else
+      columns = []
+      records.each do |record|
+        record.attributes.compact.each_key do |col|
+          columns << col unless columns.include?(col)
+        end
+      end
+      lines << CSV.generate_line(columns).chomp
+      records.each do |record|
+        attrs = record.attributes
+        values = columns.map { |col| attrs[col].nil? ? nil : format_md_value(attrs[col]) }
+        lines << CSV.generate_line(values).chomp
+      end
+    end
+  end
+
+  print lines.map(&:lstrip).join("\n") + "\n"
+  nil
+end
+
+def print_text(name, data)
+  lines = ["\n=== #{name.upcase} ==="]
+
+  if data.nil?
+    lines << "(nil)"
+  else
+    records = data.respond_to?(:to_a) ? data.to_a : [data]
+    if records.empty?
+      lines << "(empty collection)"
+    else
+      records.each_with_index do |record, idx|
+        lines << "Record ##{idx + 1}" if records.size > 1
+        rows = record.attributes.compact.map do |col, val|
+          [col.to_s, format_md_value(val).gsub(/[\r\n]+/, " ")]
+        end
+        width = (["Attribute"] + rows.map(&:first)).map(&:length).max
+        lines << "#{"Attribute".ljust(width)}  Value"
+        lines << "#{"-" * width}  -----"
+        rows.each do |col, val|
+          lines << "#{col.ljust(width)}  #{val}"
+        end
+      end
+    end
+  end
+
+  print lines.map(&:lstrip).join("\n") + "\n"
+  nil
+end'''
 
 
 def rails_console(root: Path, name: str, record_id: str) -> dict:
     """Ruby that loads one row and the models a foreign key links to it.
 
-    The script defines ``print_record``, loads the row with ``find_by``, and
-    prints every variable. A ``has_one`` or ``belongs_to`` is ``find_by``. A
+    The script defines ``print_text``, ``print_md_vertical``, and ``print_csv``, loads
+    the row with ``find_by``, and prints every variable as aligned text. A ``has_one`` or ``belongs_to`` is ``find_by``. A
     ``has_many`` is ``where``, so the variable holds every linked row. A
     ``has_many :through`` is left out.
     """
@@ -403,7 +482,7 @@ def rails_console(root: Path, name: str, record_id: str) -> dict:
         if edge.kind == "through" and edge.source == start
     })
     return {
-        "code": "\n\n".join([_PRINT_RECORD, "\n".join(lines), _print_calls(variables)]),
+        "code": "\n\n".join([_PRINT_MARKDOWN, "\n".join(lines), _print_calls(variables)]),
         "note": _rails_note(root_class, raw_id, through),
         "message": "",
         "table": start,
@@ -506,7 +585,12 @@ def _print_calls(variables: list[str]) -> str:
         "%i[\n"
         f"{listed}\n"
         "].each do |var_name|\n"
-        "  print_record(var_name, binding.local_variable_get(var_name))\n"
+        "  record = binding.local_variable_get(var_name)\n"
+        "  # To get md output to work, copy the text from the console into a text file,\n"
+        "  # then copy it again and paste it into a Jira comment so it formats automatically.\n"
+        "  # print_md_vertical(var_name, record)\n"
+        "  # print_csv(var_name, record)\n"
+        "  print_text(var_name, record)\n"
         "end"
     )
 
@@ -515,7 +599,9 @@ def _rails_note(model: str, record_id: str, through: list[str]) -> str:
     parts = [
         f"Console code for {model} {record_id} and the models a foreign key links to it.",
         "find_by loads one row. where loads every row of a has_many.",
-        "print_record writes the attributes of each variable.",
+        "print_text writes each variable as aligned text for a code block.",
+        "print_md_vertical and print_csv are commented out.",
+        "Markdown formats in a Jira comment after the console text is copied into a text file and copied again.",
     ]
     if len(through) == 1:
         parts.append(f"{through[0]} is reached through another table and is left out.")
