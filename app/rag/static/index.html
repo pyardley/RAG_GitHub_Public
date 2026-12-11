@@ -453,9 +453,13 @@
     .flow-node { cursor: pointer; }
     .flow-node rect { fill: var(--paper); stroke: var(--line); }
     .flow-node.choice rect { stroke: var(--accent); stroke-width: 1.6; }
+    .flow-canvas.tracing .flow-node:not(.flow-taken) { opacity: 0.4; }
+    .flow-node.flow-taken rect { stroke: var(--accent); stroke-width: 2.6; }
     .flow-node.end rect { fill: var(--accent); stroke: var(--accent); }
     .flow-node.end text { fill: var(--accent-ink); }
     .flow-node text { font: 12px/1.25 "Segoe UI", "Helvetica Neue", sans-serif; fill: var(--ink); }
+    .flow-node text.flow-question { font-size: 11px; fill: #5c564c; }
+    .flow-node text.flow-decision { font-size: 11px; fill: #1f4d3a; }
     .flow-edge { fill: none; stroke: var(--muted); stroke-width: 1.4; }
     .flow-label { cursor: pointer; }
     .flow-label text {
@@ -687,6 +691,10 @@
             <option value="sequence">Sequence diagram</option>
           </select>
         </label>
+        <label class="grow" id="flow-record-wrap">Attributes
+          <input id="flow-record" type="file" accept=".txt,.text,text/plain" aria-label="Attributes file">
+        </label>
+        <button type="button" id="flow-record-clear" hidden>Clear</button>
       </div>
       <div class="row">
         <label id="index-wrap">Index
@@ -725,7 +733,7 @@
         button: "Show",
         answer: false,
         k: false,
-        hint: "Leave this blank to draw a question list, redirects, or page objects. A decision tree with none of those starts at its opening step, such as /steps/opening/start_or_continue. Type a path to start at that step instead. Spine keeps the main path in one column. Spread, ELK, Dagre, d3-dag, and Graphviz draw the same steps another way. The number on each button is how many arrows cross, and overlapping boxes are counted beside it. Open a box in chooses the code on GitHub, the test page, the step definition on GitHub, or a sequence diagram of the calls in that step. The test site is the root address of that system. Ask about this journey once the chart is drawn."
+        hint: "Leave this blank to draw a question list, redirects, or page objects. A decision tree with none of those starts at its opening step, such as /steps/opening/start_or_continue. Type a path to start at that step instead. Choose an attributes file, with each model name between ===, to highlight the path those values take and to fill the values into the decision boxes. Spine keeps the main path in one column. Spread, ELK, Dagre, d3-dag, and Graphviz draw the same steps another way. The number on each button is how many arrows cross, and overlapping boxes are counted beside it. Open a box in chooses the code on GitHub, the test page, the step definition on GitHub, or a sequence diagram of the calls in that step. The test site is the root address of that system. Ask about this journey once the chart is drawn."
       },
       features: {
         label: "Feature or step",
@@ -884,6 +892,8 @@
     document.querySelector("#index-toggle").addEventListener("click", () => {
       setIndexPane(document.querySelector("#index-form").hidden);
     });
+    document.querySelector("#flow-record").addEventListener("change", onFlowRecord);
+    document.querySelector("#flow-record-clear").addEventListener("click", clearFlowRecord);
     document.querySelector("#flow-open").addEventListener("change", () => {
       rememberFlowLinks();
       applyFlowLinks(panels.flow);
@@ -1792,7 +1802,8 @@
         output.append(scope);
       }
       if (requested === "flow") {
-        renderFlow(body);
+        lastFlowBody = body;
+        renderFlow(decorateFlowBody(body, flowRecord));
         return;
       }
       if (requested === "history") {
@@ -3544,8 +3555,279 @@
     let flowMarker = 0;
     let flowLinkChoice = "code";
     let flowLinkSite = "";
+    let flowRecord = null;
+    let lastFlowBody = null;
+
+    function onFlowRecord(event) {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const parsed = parseAttributeFile(String(reader.result || ""), file.name);
+        const clear = document.querySelector("#flow-record-clear");
+        if (!parsed) {
+          flowRecord = null;
+          clear.hidden = true;
+          setTabStatus("flow", "That file has no model sections", true);
+          return;
+        }
+        flowRecord = parsed;
+        clear.hidden = false;
+        setTabStatus("flow", "");
+        if (lastFlowBody) render(lastFlowBody, "flow");
+      };
+      reader.readAsText(file);
+    }
+
+    function clearFlowRecord() {
+      flowRecord = null;
+      const input = document.querySelector("#flow-record");
+      input.value = "";
+      document.querySelector("#flow-record-clear").hidden = true;
+      setTabStatus("flow", "");
+      if (lastFlowBody) render(lastFlowBody, "flow");
+    }
+
+    function parseAttributeFile(text, name) {
+      const models = {};
+      let current = "";
+      const remember = (model, entry) => {
+        models[model] = entry;
+        if ((model === "BenefitChecks" || model === "BenefitChecksApplicationable") && (!models.BenefitCheck || models.BenefitCheck.empty)) {
+          models.BenefitCheck = entry;
+        }
+      };
+      for (const line of String(text || "").split(/\r?\n/)) {
+        const header = line.match(/^===\s*([A-Za-z0-9_]+)\s*===\s*$/);
+        if (header) {
+          current = header[1].toLowerCase().split("_").filter(Boolean).map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join("");
+          remember(current, { empty: false, values: {} });
+          continue;
+        }
+        if (!current) continue;
+        const trimmed = line.trim();
+        if (trimmed === "(nil)" || trimmed === "(empty collection)") {
+          models[current].empty = true;
+          models[current].values = {};
+          continue;
+        }
+        if (!trimmed || /^Attribute\s+Value\b/.test(trimmed) || /^-{3,}/.test(trimmed)) continue;
+        const match = line.match(/^(\S+)\s{2,}(\S.*)$/);
+        if (!match || models[current].empty) continue;
+        models[current].values[match[1]] = parseAttributeValue(match[2].trim());
+      }
+      return Object.keys(models).length ? { name: name || "Attributes", models } : null;
+    }
+
+    function parseAttributeValue(raw) {
+      if (raw === "true") return true;
+      if (raw === "false") return false;
+      if (raw === "nil" || raw === "(nil)") return null;
+      if (raw.length >= 2 && raw.startsWith("\"") && raw.endsWith("\"")) return raw.slice(1, -1);
+      const numeric = raw.replace(/,/g, "");
+      if (/^-?\d+(?:\.\d+)?$/.test(numeric)) return Number(numeric);
+      return raw;
+    }
+
+    function decorateFlowBody(body, record) {
+      if (!record || !body || !body.charts) return body;
+      const charts = body.charts.map((chart) => traceFlowChart(chart, record));
+      const paths = charts
+        .filter((chart) => chart.pathLabels && chart.pathLabels.length)
+        .map((chart) => `${chart.title}: ${chart.pathLabels.join(" → ")}`);
+      const note = paths.length
+        ? `${record.name}. ${paths.join(" ")}`
+        : `${record.name}. No decision in this journey uses these attributes.`;
+      return { ...body, charts, _pathNote: note };
+    }
+
+    function traceFlowChart(chart, record) {
+      const nodes = (chart.nodes || []).map((node) => ({
+        ...node,
+        taken: false,
+        decisions: flowDecisionValues(node.decisions, record)
+      }));
+      const edges = (chart.edges || []).map((edge) => ({ ...edge, taken: false }));
+      const byId = new Map(nodes.map((node) => [node.id, node]));
+      const pathLabels = [];
+      if (!flowChartHasFacts(edges, record)) return { ...chart, nodes, edges, pathLabels };
+      let current = byId.get("start") || nodes[0];
+      const seen = new Set();
+      while (current && !seen.has(current.id)) {
+        seen.add(current.id);
+        const outgoing = edges.filter((edge) => edge.from === current.id);
+        const chosen = chooseFlowEdge(outgoing, record);
+        if (chosen) {
+          chosen.taken = true;
+          current.taken = true;
+          pathLabels.push(current.label);
+          const next = byId.get(chosen.to);
+          if (next) next.taken = true;
+          current = next;
+          if (current && !outgoing.some((edge) => edge.to === current.id && edges.some((item) => item.from === current.id))) {
+            pathLabels.push(current.label);
+          }
+          continue;
+        }
+        const merge = flowMergePoint(current.id, edges, byId);
+        if (merge && !seen.has(merge.id)) {
+          current = merge;
+          continue;
+        }
+        if (current.taken) pathLabels.push(current.label);
+        break;
+      }
+      return { ...chart, nodes, edges, pathLabels: flowPathLabels(edges, byId) };
+    }
+
+    function flowPathLabels(edges, byId) {
+      const labels = [];
+      const incoming = new Map();
+      for (const edge of edges) {
+        if (!edge.taken) continue;
+        incoming.set(edge.to, (incoming.get(edge.to) || 0) + 1);
+      }
+      let edge = edges.find((item) => item.taken && !incoming.get(item.from));
+      const seen = new Set();
+      while (edge && !seen.has(edge)) {
+        seen.add(edge);
+        const source = byId.get(edge.from);
+        const target = byId.get(edge.to);
+        if (source && !labels.includes(source.label)) labels.push(source.label);
+        if (target && !labels.includes(target.label)) labels.push(target.label);
+        edge = edges.find((item) => item.taken && item.from === edge.to);
+      }
+      return labels;
+    }
+
+    function flowChartHasFacts(edges, record) {
+      const models = new Set();
+      for (const edge of edges) flowRuleModels(edge.rule, models);
+      if (!models.size) return false;
+      return [...models].some((model) => {
+        const entry = record.models[model];
+        return entry && !entry.empty;
+      });
+    }
+
+    function flowRuleModels(rule, models) {
+      if (!rule) return;
+      if (rule.all) rule.all.forEach((item) => flowRuleModels(item, models));
+      if (rule.any) rule.any.forEach((item) => flowRuleModels(item, models));
+      if (rule.not) flowRuleModels(rule.not, models);
+      for (const key of ["eq", "neq", "cmp", "present", "in"]) {
+        if (rule[key]) models.add(rule[key][0]);
+      }
+      if (rule.blank) models.add(rule.blank[0]);
+    }
+
+    function chooseFlowEdge(outgoing, record) {
+      if (outgoing.length === 1 && !outgoing[0].rule) return outgoing[0];
+      const ruled = outgoing.filter((edge) => edge.rule && !edge.rule.else);
+      const matched = ruled.filter((edge) => evalFlowRule(edge.rule, record));
+      if (matched.length) return matched[0];
+      if (ruled.length) return outgoing.find((edge) => edge.rule && edge.rule.else) || null;
+      return null;
+    }
+
+    function evalFlowRule(rule, record) {
+      if (!rule || rule.else) return false;
+      if (rule.all) return rule.all.every((item) => evalFlowRule(item, record));
+      if (rule.any) return rule.any.some((item) => evalFlowRule(item, record));
+      if (rule.not) return !evalFlowRule(rule.not, record);
+      if (rule.eq) return flowSame(flowAttribute(record, rule.eq[0], rule.eq[1]), rule.eq[2]);
+      if (rule.neq) return !flowSame(flowAttribute(record, rule.neq[0], rule.neq[1]), rule.neq[2]);
+      if (rule.cmp) {
+        const left = flowAttribute(record, rule.cmp[0], rule.cmp[1]);
+        const right = Number(rule.cmp[3]);
+        if (left == null || left === "" || Number.isNaN(right)) return false;
+        const number = Number(String(left).replace(/,/g, ""));
+        if (Number.isNaN(number)) return false;
+        if (rule.cmp[2] === ">=") return number >= right;
+        if (rule.cmp[2] === ">") return number > right;
+        if (rule.cmp[2] === "<=") return number <= right;
+        if (rule.cmp[2] === "<") return number < right;
+        return false;
+      }
+      if (rule.present) {
+        const value = flowAttribute(record, rule.present[0], rule.present[1]);
+        return value != null && value !== "";
+      }
+      if (rule.blank) {
+        const entry = record.models[rule.blank[0]];
+        return !entry || entry.empty;
+      }
+      if (rule.in) {
+        const value = flowAttribute(record, rule.in[0], rule.in[1]);
+        return (rule.in[2] || []).includes(value);
+      }
+      return false;
+    }
+
+    function flowAttribute(record, model, attribute) {
+      const entry = record.models[model];
+      if (!entry || entry.empty || !Object.prototype.hasOwnProperty.call(entry.values, attribute)) return null;
+      return entry.values[attribute];
+    }
+
+    function flowSame(left, right) {
+      if (left == null || right == null) return left == null && right == null;
+      if (typeof right === "number") return Number(left) === right;
+      if (typeof right === "boolean") return left === right;
+      return String(left) === String(right);
+    }
+
+    function flowDecisionValues(decisions, record) {
+      return (decisions || []).map((line) => {
+        const match = String(line).match(/^([A-Za-z]+)\.([A-Za-z0-9_]+)$/);
+        if (!match) return line;
+        return `${line} = ${formatFlowValue(flowAttribute(record, match[1], match[2]))}`;
+      });
+    }
+
+    function formatFlowValue(value) {
+      if (value == null) return "nil";
+      if (typeof value === "boolean") return value ? "true" : "false";
+      return String(value);
+    }
+
+    function flowMergePoint(id, edges, byId) {
+      const outs = edges.filter((edge) => edge.from === id).map((edge) => edge.to);
+      if (outs.length < 2) return null;
+      const reach = outs.map((start) => flowReachable(start, edges, 4));
+      for (const candidate of outs) {
+        if (reach.every((seen) => seen.has(candidate))) return byId.get(candidate) || null;
+      }
+      for (const candidate of reach[0]) {
+        if (reach.every((seen) => seen.has(candidate))) return byId.get(candidate) || null;
+      }
+      return null;
+    }
+
+    function flowReachable(start, edges, depth) {
+      const found = new Set([start]);
+      let layer = [start];
+      for (let step = 0; step < depth; step += 1) {
+        const next = [];
+        for (const id of layer) {
+          for (const edge of edges) {
+            if (edge.from !== id || found.has(edge.to)) continue;
+            found.add(edge.to);
+            next.push(edge.to);
+          }
+        }
+        layer = next;
+      }
+      return found;
+    }
 
     function renderFlow(body) {
+      if (body._pathNote) {
+        const path = document.createElement("p");
+        path.className = "scope";
+        path.textContent = body._pathNote;
+        output.append(path);
+      }
       if (body.message) {
         const note = document.createElement("p");
         note.className = body.charts && body.charts.length ? "scope" : "empty";
@@ -3804,11 +4086,15 @@
       const marginY = 16;
       const nodes = (chart.nodes || []).map((node) => {
         const lines = wrapLabel(node.label, 27);
+        const questionLines = flowQuestionLines(node);
+        const decisionLines = flowDecisionLines(node);
         return {
           ...node,
           lines,
+          questionLines,
+          decisionLines,
           column: node.column || 0,
-          height: Math.max(44, lines.length * lineHeight + padY * 2)
+          height: flowNodeHeight(lines, questionLines, decisionLines, lineHeight, padY)
         };
       });
       const svg = document.createElementNS(svgNs, "svg");
@@ -4065,6 +4351,7 @@
           path.append(title);
         }
         svg.append(path);
+        if (item.edge.taken) markTakenFlowEdge(path, null, markerId);
         if (!item.edge.label) continue;
         for (const spot of item.spots) {
           const label = document.createElementNS(svgNs, "g");
@@ -4074,6 +4361,7 @@
           label.setAttribute("aria-pressed", "false");
           label.setAttribute("aria-label", `${item.edge.label}. Highlight this arrow and show its other end.`);
           label.dataset.edge = edgeId;
+          if (item.edge.taken) markTakenFlowEdge(null, label, markerId);
           const text = document.createElementNS(svgNs, "text");
           text.setAttribute("x", String(spot.x));
           text.setAttribute("y", String(spot.y));
@@ -4292,6 +4580,32 @@
         label.classList.remove("traced");
         if (label.getAttribute("role") === "button") label.setAttribute("aria-pressed", "false");
       });
+      const taken = [...root.querySelectorAll("[data-taken='true']")];
+      if (!taken.length) return;
+      root.classList.add("tracing");
+      for (const item of taken) {
+        item.classList.add("traced");
+        if (item.classList.contains("flow-edge")) {
+          if (item.dataset.marker) item.setAttribute("marker-end", `url(#${item.dataset.marker}-traced)`);
+          placeTraceHalo(item);
+        } else if (item.getAttribute("role") === "button") {
+          item.setAttribute("aria-pressed", "true");
+        }
+      }
+    }
+
+    function markTakenFlowEdge(path, label, markerId) {
+      if (path) {
+        path.classList.add("traced");
+        path.dataset.taken = "true";
+        path.setAttribute("marker-end", `url(#${markerId}-traced)`);
+        if (path.parentNode) placeTraceHalo(path);
+      }
+      if (label) {
+        label.classList.add("traced");
+        label.dataset.taken = "true";
+        if (label.getAttribute("role") === "button") label.setAttribute("aria-pressed", "true");
+      }
     }
 
     function placeTraceHalo(edge) {
@@ -4667,11 +4981,15 @@
       const padY = 10;
       return (chart.nodes || []).map((node) => {
         const lines = wrapLabel(node.label || node.id || "", 27);
+        const questionLines = flowQuestionLines(node);
+        const decisionLines = flowDecisionLines(node);
         return {
           ...node,
           lines,
+          questionLines,
+          decisionLines,
           width: nodeWidth,
-          height: Math.max(44, lines.length * lineHeight + padY * 2)
+          height: flowNodeHeight(lines, questionLines, decisionLines, lineHeight, padY)
         };
       });
     }
@@ -5207,6 +5525,7 @@
           path.append(title);
         }
         svg.append(path);
+        if (edge.taken) markTakenFlowEdge(path, null, markerId);
         for (const point of points) {
           maxX = Math.max(maxX, point.x);
           maxY = Math.max(maxY, point.y);
@@ -5221,6 +5540,7 @@
         label.setAttribute("aria-pressed", "false");
         label.setAttribute("aria-label", `${edge.label}. Highlight this arrow and show its other end.`);
         label.dataset.edge = edgeId;
+        if (edge.taken) markTakenFlowEdge(null, label, markerId);
         const text = document.createElementNS(svgNs, "text");
         text.setAttribute("x", String(spot.x));
         text.setAttribute("y", String(spot.y));
@@ -5307,6 +5627,7 @@
       frame.title = "Drag to move the chart. Hold Ctrl and scroll to zoom.";
       const canvas = document.createElement("div");
       canvas.className = "flow-canvas";
+      if ((chart.edges || []).some((edge) => edge.taken)) canvas.classList.add("tracing");
       let layout = storedFlowLayout(chart);
       let drawn = drawFlow(laidOut(chart, layout), chartKey);
       let spine = flowSpine(drawn);
@@ -5600,10 +5921,13 @@
 
     function flowNode(svgNs, node, nodeWidth, lineHeight, padY, repository) {
       const link = document.createElementNS(svgNs, "a");
-      link.setAttribute("class", node.kind && node.kind !== "step" ? `flow-node ${node.kind}` : "flow-node");
+      const nodeClass = node.kind && node.kind !== "step" ? `flow-node ${node.kind}` : "flow-node";
+      link.setAttribute("class", node.taken ? `${nodeClass} flow-taken` : nodeClass);
       if (node.domId) link.id = node.domId;
       const visited = node.visited ? " A feature names this step." : "";
-      link.setAttribute("aria-label", `${node.label}. ${node.path || ""}.${visited}`);
+      const asked = (node.questions || []).length ? ` Questions: ${(node.questions || []).join(", ")}.` : "";
+      const decided = (node.decisions || []).length ? ` Decision: ${(node.decisions || []).join(", ")}.` : "";
+      link.setAttribute("aria-label", `${node.label}.${asked}${decided} ${node.path || ""}.${visited}`);
       link.dataset.name = node.label || "";
       link.dataset.path = node.path || node.id || "";
       link.dataset.code = node.url || "";
@@ -5635,7 +5959,37 @@
         text.textContent = line;
         link.append(text);
       });
+      (node.questionLines || []).forEach((line, index) => {
+        const text = document.createElementNS(svgNs, "text");
+        text.setAttribute("class", "flow-question");
+        text.setAttribute("x", String(node.x + 12));
+        text.setAttribute("y", String(node.y + padY + 12 + node.lines.length * lineHeight + 6 + index * 13));
+        text.textContent = line;
+        link.append(text);
+      });
+      const questionBlock = (node.questionLines || []).length ? 6 + node.questionLines.length * 13 : 0;
+      (node.decisionLines || []).forEach((line, index) => {
+        const text = document.createElementNS(svgNs, "text");
+        text.setAttribute("class", "flow-decision");
+        text.setAttribute("x", String(node.x + 12));
+        text.setAttribute("y", String(node.y + padY + 12 + node.lines.length * lineHeight + questionBlock + 6 + index * 13));
+        text.textContent = line;
+        link.append(text);
+      });
       return link;
+    }
+
+    function flowQuestionLines(node) {
+      return (node.questions || []).flatMap((question) => wrapLabel(String(question), 32));
+    }
+
+    function flowDecisionLines(node) {
+      return (node.decisions || []).flatMap((line) => wrapLabel(String(line), 34));
+    }
+
+    function flowNodeHeight(titleLines, questionLines, decisionLines, lineHeight, padY) {
+      const extra = (lines) => lines.length ? 6 + lines.length * 13 : 0;
+      return Math.max(44, titleLines.length * lineHeight + extra(questionLines) + extra(decisionLines) + padY * 2);
     }
 
     function renderDiagram(diagram) {

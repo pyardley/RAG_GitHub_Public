@@ -3594,6 +3594,26 @@ class FlowTest(unittest.TestCase):
         self.assertIn(("savings", "declaration", "Savings over the limit"), edges)
         self.assertIn(("benefits", "dependents", "Not on benefits"), edges)
         self.assertIn(("summary", "confirmation", "Processed"), edges)
+        personal = next(node for node in paper["nodes"] if node["id"] == "personal")
+        approve = next(node for node in paper["nodes"] if node["id"] == "approve")
+        details = next(node for node in paper["nodes"] if node["id"] == "details")
+        self.assertEqual(approve["decisions"], ["Detail.discretion_applied"])
+        self.assertEqual(details["decisions"], ["Detail.fee", "Detail.discretion_applied"])
+        fee_edge = next(edge for edge in paper["edges"] if edge["from"] == "details" and edge["to"] == "approve")
+        self.assertEqual(fee_edge["rule"]["cmp"][:3], ["Detail", "fee", ">="])
+        self.assertAlmostEqual(fee_edge["rule"]["cmp"][3], 10000.01)
+        discretion = next(edge for edge in paper["edges"] if edge["from"] == "approve" and edge["to"] == "savings")
+        self.assertEqual(discretion["rule"], {"neq": ["Detail", "discretion_applied", False]})
+        self.assertNotIn("_source", fee_edge)
+        self.assertEqual(personal["questions"], [
+            "First and middle names",
+            "Last name",
+            "UK postcode",
+            "Date of birth",
+            "National Insurance number",
+            "Home Office reference number",
+            "Select the applicant's marital status",
+        ])
         evidence = next(chart for chart in charts if chart["title"] == "Check evidence")
         evidence_edges = {(edge["from"], edge["to"], edge["label"]) for edge in evidence["edges"]}
         self.assertIn(("accuracy", "income", "Details match"), evidence_edges)
@@ -3997,9 +4017,47 @@ def _write_staff_checkout(root: Path) -> None:
     ))
     _write(root, "app/controllers/applications/process/fee_status_controller.rb", "class Fee\n  def index\n    redirect_to application_personal_informations_path(application)\n  end\nend\n")
     _write(root, "app/controllers/applications/process/personal_informations_controller.rb", (
-        "class Personal\n  def index\n  end\n  def path_to_next_page\n"
+        "class Personal\n  def index\n    @form = Forms::Application::Applicant.new(application.applicant)\n  end\n"
+        "  def path_to_next_page\n"
         "    application_partner_informations_path(application)\n"
         "    application_details_path(application)\n  end\nend\n"
+    ))
+    _write(root, "app/views/applications/process/personal_informations/index.html.slim", (
+        "h1.govuk-heading-xl Personal details\n"
+        "-if !show_ucd_changes?(scheme)\n"
+        "  = f.label :title, class: 'govuk-label'\n"
+        "    =t('title', scope: @form.i18n_scope)\n"
+        "= f.label :first_name, class: 'govuk-label'\n"
+        "  =t('first_name', scope: @form.i18n_scope)\n"
+        "= f.label :last_name, class: 'govuk-label'\n"
+        "- if Settings.dwp_api_enabled\n"
+        "  = f.label :postcode, class: 'govuk-label'\n"
+        "    =t('postcode', scope: @form.i18n_scope)\n"
+        "legend.govuk-fieldset__legend\n"
+        "  = t('date_of_birth', scope: @form.i18n_scope)\n"
+        "= f.label :day_date_of_birth, class: 'govuk-label'\n"
+        "= f.label :ni_number, class: 'govuk-label'\n"
+        "  =t('ni_number', scope: @form.i18n_scope)\n"
+        "= f.label :ho_number, class: 'govuk-label'\n"
+        "  =t('ho_number', scope: @form.i18n_scope)\n"
+        "legend.govuk-fieldset__legend Select the applicant's marital status\n"
+        "  = f.label t('married_false', scope: @form.i18n_scope), class: 'govuk-label'\n"
+        "aside.govuk-grid-column-one-third\n"
+        "  h2 Before you start\n"
+    ))
+    _write(root, "config/locales/en.yml", (
+        "en:\n"
+        "  activemodel:\n"
+        "    attributes:\n"
+        "      forms/application/applicant:\n"
+        "        title: Title\n"
+        "        first_name: First and middle names\n"
+        "        last_name: 'Last name'\n"
+        "        postcode: UK postcode\n"
+        "        date_of_birth: 'Date of birth'\n"
+        "        day_date_of_birth: 'Day'\n"
+        "        ni_number: 'National Insurance number'\n"
+        "        ho_number: Home Office reference number\n"
     ))
     _write(root, "app/controllers/applications/process/partner_informations_controller.rb", (
         "class Partner\n  def index\n  end\n  def create\n    redirect_to application_details_path(application)\n  end\nend\n"
@@ -4009,8 +4067,15 @@ def _write_staff_checkout(root: Path) -> None:
         "  def approve\n  end\n  def approve_save\n    DetailsRouter.new(application).savings_or_summary\n  end\nend\n"
     ))
     _write(root, "app/services/details_router.rb", (
-        "class DetailsRouter\n  def approval_or_continue\n    application_approve_path(application)\n"
-        "    application_savings_investments_path(application)\n    application_summary_path(application)\n  end\nend\n"
+        "class DetailsRouter\n  def approval_or_continue\n    if needs_approval?\n      approval_page\n"
+        "    else\n      savings_or_summary\n    end\n  end\n"
+        "  def savings_or_summary\n    if continue_with_discretion_applied?\n"
+        "      application_savings_investments_path(application)\n    else\n"
+        "      application_summary_path(application)\n    end\n  end\n"
+        "  def approval_page\n    application_approve_path(application)\n  end\n"
+        "  def continue_with_discretion_applied?\n"
+        "    application.detail.discretion_applied != false\n  end\n"
+        "  def needs_approval?\n    application.detail.fee >= Settings.fee_approval_threshold\n  end\nend\n"
     ))
     _write(root, "app/controllers/applications/process/savings_investments_controller.rb", (
         "class Savings\n  def index\n  end\n  def saving_outcome_path\n"
@@ -4047,6 +4112,8 @@ def _write_staff_checkout(root: Path) -> None:
     ))
     _write(root, "app/views/evidence/result.html.slim", "= link_to 'Next', summary_evidence_path(@evidence)\n")
     _write(root, "app/views/evidence/accuracy_incorrect_reason/show.html.slim", "h1 Details\n")
+    _write(root, "config/settings.yml", "fee_approval_threshold: 10000.01\n")
+    _write(root, "app/models/feature_switching.rb", "CALCULATION_SCHEMAS = [:prior_q4_23, :q4_23].freeze\n")
     _write(root, "app/controllers/part_payments_controller.rb", (
         "class PartPaymentsController\n  def accuracy\n  end\n  def summary\n  end\n  def confirmation\n  end\n"
         "  def accuracy_save\n    redirect_to(summary_part_payment_path(part_payment))\n  end\n"

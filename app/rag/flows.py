@@ -185,39 +185,46 @@ def paper_chart(root: Path) -> dict | None:
             "approve", "Fee approval", nodes["details"]["path"], texts["details"], ["def approve"]
         )
     router = _read(root / "app/services/details_router.rb")
+    facts = _journey_facts(root)
     edges: list[dict] = []
     _when(edges, nodes, process, "application_fee_status_path", "start", "fee_status", "Band calculation")
     _when(edges, nodes, process, "application_personal_informations_path", "start", "personal", "No band calculation")
     _when(edges, nodes, texts.get("fee_status", ""), "application_personal_informations_path", "fee_status", "personal", "Continue")
-    _when(edges, nodes, texts.get("personal", ""), "application_partner_informations_path", "personal", "partner", "Partner details allowed")
-    _when(edges, nodes, texts.get("personal", ""), "application_details_path", "personal", "details", "No partner details")
+    _when(edges, nodes, texts.get("personal", ""), "application_partner_informations_path", "personal", "partner", "Partner details allowed", _partner_rule(facts))
+    _when(edges, nodes, texts.get("personal", ""), "application_details_path", "personal", "details", "No partner details", {"else": True} if facts["scheme"] else None)
     _when(edges, nodes, texts.get("partner", ""), "application_details_path", "partner", "details", "Continue")
     if "DetailsRouter" in texts.get("details", ""):
-        _when(edges, nodes, router, "application_approve_path", "details", "approve", "Fee needs approval")
-        _when(edges, nodes, router, "application_savings_investments_path", "details", "savings", "Discretion applied")
-        _when(edges, nodes, router, "application_summary_path", "details", "summary", "No discretion")
+        _when(edges, nodes, router, "application_approve_path", "details", "approve", "Fee needs approval", _fee_rule(facts))
+        _when(edges, nodes, router, "application_savings_investments_path", "details", "savings", "Discretion applied", _discretion_rule(facts, after_fee=True))
+        _when(edges, nodes, router, "application_summary_path", "details", "summary", "No discretion", {"else": True} if facts["fee"] is not None else None)
     if "savings_or_summary" in texts.get("details", ""):
-        _when(edges, nodes, router, "application_savings_investments_path", "approve", "savings", "Discretion applied")
-        _when(edges, nodes, router, "application_summary_path", "approve", "summary", "No discretion")
-    _when(edges, nodes, texts.get("savings", ""), "application_benefits_path", "savings", "benefits", "Savings within the limit")
-    _when(edges, nodes, texts.get("savings", ""), "application_declaration_path", "savings", "declaration", "Savings over the limit")
-    _when(edges, nodes, texts.get("benefits", ""), "application_dependents_path", "benefits", "dependents", "Not on benefits")
-    _when(edges, nodes, texts.get("benefits", ""), "application_declaration_path", "benefits", "declaration", "Benefit confirmed")
-    _when(edges, nodes, texts.get("benefits", ""), "application_benefit_override_paper_evidence_path", "benefits", "evidence", "Needs evidence")
-    _when(edges, nodes, texts.get("dependents", ""), "application_income_kind_applicants_path", "dependents", "income_kind", "UCD scheme")
-    _when(edges, nodes, texts.get("dependents", ""), "application_summary_path", "dependents", "summary", "Older scheme")
-    _when(edges, nodes, texts.get("income_kind", ""), "application_income_kind_partners_path", "income_kind", "partner_income", "Married")
-    _when(edges, nodes, texts.get("income_kind", ""), "application_incomes_path", "income_kind", "incomes", "Not married")
+        _when(edges, nodes, router, "application_savings_investments_path", "approve", "savings", "Discretion applied", _discretion_rule(facts, after_fee=False))
+        _when(edges, nodes, router, "application_summary_path", "approve", "summary", "No discretion", {"else": True})
+    _when(edges, nodes, texts.get("savings", ""), "application_benefits_path", "savings", "benefits", "Savings within the limit", _savings_within_rule(facts))
+    _when(edges, nodes, texts.get("savings", ""), "application_declaration_path", "savings", "declaration", "Savings over the limit", {"else": True} if facts["scheme"] else None)
+    _when(edges, nodes, texts.get("benefits", ""), "application_dependents_path", "benefits", "dependents", "Not on benefits", {"eq": ["Application", "benefits", False]})
+    _when(edges, nodes, texts.get("benefits", ""), "application_benefit_override_paper_evidence_path", "benefits", "evidence", "Needs evidence", _evidence_rule(facts))
+    _when(edges, nodes, texts.get("benefits", ""), "application_declaration_path", "benefits", "declaration", "Benefit confirmed", {"else": True})
+    _when(edges, nodes, texts.get("dependents", ""), "application_income_kind_applicants_path", "dependents", "income_kind", "UCD scheme", _scheme_rule(facts))
+    _when(edges, nodes, texts.get("dependents", ""), "application_summary_path", "dependents", "summary", "Older scheme", {"else": True} if facts["scheme"] else None)
+    _when(edges, nodes, texts.get("income_kind", ""), "application_income_kind_partners_path", "income_kind", "partner_income", "Married", {"eq": ["Applicant", "married", True]})
+    _when(edges, nodes, texts.get("income_kind", ""), "application_incomes_path", "income_kind", "incomes", "Not married", {"else": True})
     _when(edges, nodes, texts.get("partner_income", ""), "application_incomes_path", "partner_income", "incomes", "Continue")
-    _when(edges, nodes, texts.get("incomes", ""), "application_declaration_path", "incomes", "declaration", "UCD scheme")
-    _when(edges, nodes, texts.get("incomes", ""), "application_summary_path", "incomes", "summary", "Older scheme")
-    _when(edges, nodes, texts.get("declaration", ""), "application_representative_path", "declaration", "representative", "Has a representative")
-    _when(edges, nodes, texts.get("declaration", ""), "application_summary_path", "declaration", "summary", "No representative")
+    _when(edges, nodes, texts.get("incomes", ""), "application_declaration_path", "incomes", "declaration", "UCD scheme", _scheme_rule(facts))
+    _when(edges, nodes, texts.get("incomes", ""), "application_summary_path", "incomes", "summary", "Older scheme", {"else": True} if facts["scheme"] else None)
+    _when(edges, nodes, texts.get("declaration", ""), "application_representative_path", "declaration", "representative", "Has a representative", {
+        "all": [
+            {"present": ["Detail", "statement_signed_by"]},
+            {"neq": ["Detail", "statement_signed_by", "applicant"]},
+        ]
+    })
+    _when(edges, nodes, texts.get("declaration", ""), "application_summary_path", "declaration", "summary", "No representative", {"else": True})
     _when(edges, nodes, texts.get("representative", ""), "application_summary_path", "representative", "summary", "Continue")
     _when(edges, nodes, texts.get("summary", ""), "application_confirmation_path", "summary", "confirmation", "Processed")
     if "confirmation" in nodes:
         nodes["confirmation"]["kind"] = "end"
     _mark_choices(nodes, edges)
+    _attach_decisions(root, nodes, edges)
     order = [
         "start", "fee_status", "personal", "partner", "details", "approve", "savings",
         "benefits", "evidence", "dependents", "income_kind", "partner_income", "incomes",
@@ -227,7 +234,7 @@ def paper_chart(root: Path) -> dict | None:
     _route(list(nodes.values()), edges)
     return seal_chart({
         "title": "Process a paper application",
-        "note": "Staff enter a paper application. An arrow is a redirect in that step's controller.",
+        "note": "Staff enter a paper application. An arrow is a redirect in that step's controller. A box lists the questions asked on that page. A decision box names the model and the attributes that choose the next step.",
         "nodes": list(nodes.values()),
         "edges": edges,
     }, order)
@@ -257,8 +264,8 @@ def evidence_chart(root: Path) -> dict | None:
             "incorrect", "Details do not match", incorrect_path, incorrect, ["def show", "def update", "class"]
         )
     edges: list[dict] = []
-    _when(edges, nodes, source, "income_evidence_path", "accuracy", "income", "Details match")
-    _when(edges, nodes, source, "evidence_accuracy_incorrect_reason_path", "accuracy", "incorrect", "Details do not match")
+    _when(edges, nodes, source, "income_evidence_path", "accuracy", "income", "Details match", {"eq": ["EvidenceCheck", "correct", True]})
+    _when(edges, nodes, source, "evidence_accuracy_incorrect_reason_path", "accuracy", "incorrect", "Details do not match", {"else": True})
     _when(edges, nodes, source, "result_evidence_path", "income", "result", "Next")
     result_view = _read(root / "app/views/evidence/result.html.slim")
     _when(edges, nodes, result_view, "summary_evidence_path", "result", "summary", "Next")
@@ -266,6 +273,7 @@ def evidence_chart(root: Path) -> dict | None:
     if "confirmation" in nodes:
         nodes["confirmation"]["kind"] = "end"
     _mark_choices(nodes, edges)
+    _attach_decisions(root, nodes, edges)
     if "confirmation" in nodes:
         nodes["confirmation"]["kind"] = "end"
     evidence_order = ["accuracy", "incorrect", "income", "result", "summary", "confirmation"]
@@ -299,6 +307,7 @@ def part_payment_chart(root: Path) -> dict | None:
     if "confirmation" in nodes:
         nodes["confirmation"]["kind"] = "end"
     _mark_choices(nodes, edges)
+    _attach_decisions(root, nodes, edges)
     if "confirmation" in nodes:
         nodes["confirmation"]["kind"] = "end"
     payment_order = ["accuracy", "summary", "confirmation"]
@@ -582,6 +591,7 @@ def _add(
     if not text:
         return ""
     nodes[step_id] = _node(step_id, label, path, text, needles, kind=kind)
+    _attach_questions(root, nodes[step_id], path)
     return text
 
 
@@ -593,9 +603,80 @@ def _when(
     src: str,
     dst: str,
     label: str,
+    rule: dict | None = None,
 ) -> None:
     if token and token in source and src in nodes and dst in nodes:
-        edges.append({"from": src, "to": dst, "label": label})
+        edge = {"from": src, "to": dst, "label": label, "_source": source, "_token": token}
+        if rule:
+            edge["rule"] = rule
+        edges.append(edge)
+
+
+def _journey_facts(root: Path) -> dict:
+    """Numbers and names a paper application compares when it chooses the next page."""
+    settings = _read(root / "config/settings.yml")
+    fee_match = re.search(r"(?m)^fee_approval_threshold:\s*([0-9]+(?:\.[0-9]+)?)", settings)
+    switching = _read(root / "app/models/feature_switching.rb")
+    schemes = re.search(r"CALCULATION_SCHEMAS\s*=\s*\[([^\]]*)\]", switching)
+    symbols = re.findall(r":([A-Za-z0-9_]+)", schemes.group(1)) if schemes else []
+    checks = _read(root / "app/models/benefit_check.rb")
+    listed = re.search(r"BENEFIT_CHECK_NO_VALUES\s*=\s*\[([^\]]*)\]", checks)
+    no_values = re.findall(r"'([^']*)'", listed.group(1)) if listed else [
+        "No", "Undetermined", "Deceased", "Deleted", "Superseded", "",
+    ]
+    return {
+        "fee": float(fee_match.group(1)) if fee_match else None,
+        "scheme": symbols[1] if len(symbols) > 1 else "",
+        "no_benefit": no_values,
+    }
+
+
+def _scheme_rule(facts: dict) -> dict | None:
+    if not facts["scheme"]:
+        return None
+    return {"eq": ["Detail", "calculation_scheme", facts["scheme"]]}
+
+
+def _partner_rule(facts: dict) -> dict | None:
+    scheme = _scheme_rule(facts)
+    if not scheme:
+        return None
+    return {"all": [
+        scheme,
+        {"eq": ["Applicant", "married", True]},
+        {"present": ["Applicant", "ni_number"]},
+    ]}
+
+
+def _fee_rule(facts: dict) -> dict | None:
+    if facts["fee"] is None:
+        return None
+    return {"cmp": ["Detail", "fee", ">=", facts["fee"]]}
+
+
+def _discretion_rule(facts: dict, *, after_fee: bool) -> dict | None:
+    discretion = {"neq": ["Detail", "discretion_applied", False]}
+    if not after_fee or facts["fee"] is None:
+        return discretion
+    return {"all": [{"present": ["Detail", "fee"]}, {"not": _fee_rule(facts)}, discretion]}
+
+
+def _savings_within_rule(facts: dict) -> dict | None:
+    scheme = _scheme_rule(facts)
+    if not scheme:
+        return None
+    return {"not": {"all": [scheme, {"eq": ["Saving", "passed", False]}]}}
+
+
+def _evidence_rule(facts: dict) -> dict:
+    return {"all": [
+        {"eq": ["Application", "benefits", True]},
+        {"any": [
+            {"blank": ["BenefitCheck"]},
+            {"in": ["BenefitCheck", "dwp_result", facts["no_benefit"]]},
+            {"present": ["BenefitCheck", "error_message"]},
+        ]},
+    ]}
 
 
 def _node(
@@ -618,6 +699,295 @@ def _node(
         "column": 0,
         "detail": detail or f"{label}\n{path}",
     }
+
+
+_SKIP_ATTRIBUTES = frozenset({
+    "all", "any", "blank", "build", "count", "delete", "destroy", "each", "empty",
+    "errors", "except", "find", "find_by", "first", "id", "includes", "join", "keys",
+    "last", "length", "map", "merge", "new", "none", "order", "permit", "present",
+    "reload", "require", "save", "size", "slice", "to_a", "to_h", "to_s", "try",
+    "update", "valid", "values", "where",
+})
+
+
+def _attach_decisions(root: Path, nodes: dict[str, dict], edges: list[dict]) -> None:
+    """Name the model and attributes a decision box reads to choose its next step."""
+    outgoing: dict[str, int] = {}
+    for edge in edges:
+        outgoing[edge["from"]] = outgoing.get(edge["from"], 0) + 1
+    tables = _schema_tables(root)
+    for edge in edges:
+        source = edge.pop("_source", "")
+        token = edge.pop("_token", "")
+        node = nodes.get(edge["from"])
+        if not node or node.get("kind") == "end" or outgoing.get(edge["from"], 0) < 2:
+            continue
+        if not source or not token:
+            continue
+        for line in _decision_lines(root, source, token, tables):
+            decisions = node.setdefault("decisions", [])
+            if line not in decisions:
+                decisions.append(line)
+    for node in nodes.values():
+        decisions = node.get("decisions") or []
+        if decisions:
+            node["detail"] = f"{node['detail']}\n" + "\n".join(decisions)
+
+
+def _decision_lines(root: Path, source: str, token: str, tables: dict[str, set[str]]) -> list[str]:
+    text = _decision_text(root, source, token)
+    lines: list[str] = []
+    for association, attribute in _attribute_pairs(root, text, tables, source):
+        line = f"{_model_name(association)}.{attribute}"
+        if line not in lines:
+            lines.append(line)
+    return lines
+
+
+def _decision_text(root: Path, source: str, token: str) -> str:
+    """The method that redirects, plus the conditions it calls.
+
+    A method that only returns a path contributes nothing on its own. The
+    condition is on the method that calls it. A condition inherited from the
+    parent controller is included too.
+    """
+    methods = _ruby_methods(source)
+    inherited = _parent_methods(root, source)
+    by_name = {name: body for name, body in inherited}
+    by_name.update({name: body for name, body in methods})
+    names = set(by_name)
+    parts: list[str] = []
+    seen: set[str] = set()
+
+    def expand(name: str, depth: int) -> None:
+        body = by_name.get(name, "")
+        if not body or name in seen or depth > 4:
+            return
+        seen.add(name)
+        parts.append(body)
+        for call in _condition_calls(body, names):
+            expand(call, depth + 1)
+
+    for name, body in methods:
+        if token not in body:
+            continue
+        if re.search(r"\b(?:if|unless|elsif)\b", body):
+            expand(name, 0)
+            continue
+        walked = False
+        for caller, caller_body in methods:
+            if caller == name or not re.search(rf"\b{re.escape(name)}\b", caller_body):
+                continue
+            for call in _condition_calls(caller_body, names):
+                expand(call, 0)
+                walked = True
+        if not walked and body not in parts:
+            parts.append(body)
+    return "\n".join(parts)
+
+
+def _parent_methods(root: Path, source: str) -> list[tuple[str, str]]:
+    match = re.search(r"class [\w:]+ < ([\w:]+)", source)
+    if not match:
+        return []
+    path = _ruby_class_path(root, match.group(1))
+    if path is None:
+        return []
+    return _ruby_methods(_read(path))
+
+
+def _ruby_class_path(root: Path, const: str) -> Path | None:
+    parts = const.split("::")
+    file = re.sub(r"(?<!^)(?=[A-Z])", "_", parts[-1]).lower() + ".rb"
+    folder = Path(*(re.sub(r"(?<!^)(?=[A-Z])", "_", part).lower() for part in parts[:-1]))
+    for base in ("app/controllers", "app/services", "app/models", "app"):
+        path = root / base / folder / file
+        if path.is_file():
+            return path
+    return None
+
+
+def _condition_calls(body: str, names: set[str]) -> list[str]:
+    found: list[str] = []
+    for match in re.finditer(r"\b(?:if|unless|elsif)\s+(?:not\s+|!\s*)?([a-z_]+\??)", body):
+        call = match.group(1)
+        if call in names and call not in found:
+            found.append(call)
+    for match in re.finditer(r"\b([a-z_]+\?)", body):
+        call = match.group(1)
+        if call in names and call not in found:
+            found.append(call)
+    return found
+
+
+def _attribute_pairs(root: Path, text: str, tables: dict[str, set[str]], source: str) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    for match in re.finditer(r"\bapplication\.([a-z_]+)(?:\.([a-z_]+))?(\?)?", text):
+        association, attribute, predicate = match.group(1), match.group(2), bool(match.group(3))
+        if attribute is None:
+            pairs.extend(_root_attributes(root, tables, association, predicate))
+        else:
+            pairs.extend(_association_attributes(root, tables, association, attribute, predicate))
+    for match in re.finditer(r"\bapplication\.([a-z_]+)\.update\(([^)]*)\)", text):
+        columns = _table_columns(tables, match.group(1))
+        for key in re.findall(r"\b([a-z_]+):", match.group(2)):
+            if _kept_attribute(key, columns):
+                pairs.append((match.group(1), key))
+    pairs.extend(_form_attributes(source, text, tables))
+    return pairs
+
+
+def _association_attributes(
+    root: Path,
+    tables: dict[str, set[str]],
+    association: str,
+    name: str,
+    predicate: bool,
+) -> list[tuple[str, str]]:
+    columns = _table_columns(tables, association)
+    if predicate or _model_method(root, association, name):
+        method = _model_method(root, association, f"{name}?" if predicate else name)
+        if method and columns:
+            return [(association, column) for column in _columns_in(method, columns)]
+        if name in columns:
+            return [(association, name)]
+        return []
+    if not _kept_attribute(name, columns):
+        return []
+    return [(association, name)]
+
+
+def _form_attributes(source: str, text: str, tables: dict[str, set[str]]) -> list[tuple[str, str]]:
+    """Attributes read from the form when that is what the branch tests."""
+    association = _form_association(source)
+    if not association:
+        return []
+    columns = _table_columns(tables, association)
+    pairs: list[tuple[str, str]] = []
+    for match in re.finditer(r"@form\.([a-z_]+)", text):
+        name = match.group(1)
+        if _kept_attribute(name, columns):
+            pairs.append((association, name))
+    return pairs
+
+
+def _form_association(source: str) -> str:
+    match = re.search(r"@form\s*=\s*[\w:]+\.new\(\s*([a-z_][\w.]*)", source)
+    if not match:
+        return ""
+    receiver = match.group(1)
+    if receiver.startswith("application."):
+        return receiver.split(".", 1)[1]
+    if receiver == "application":
+        return "application"
+    window = re.search(rf"def {re.escape(receiver)}\b.*?(?=\n[ \t]*def |\Z)", source, re.S)
+    found = re.search(r"([A-Z]\w+)\.find", window.group(0)) if window else None
+    if not found:
+        return ""
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", found.group(1)).lower()
+
+
+def _root_attributes(
+    root: Path,
+    tables: dict[str, set[str]],
+    name: str,
+    predicate: bool,
+) -> list[tuple[str, str]]:
+    columns = tables.get("applications", set())
+    if predicate or _model_method(root, "application", name):
+        method = _model_method(root, "application", f"{name}?" if predicate else name)
+        if method and columns:
+            return [("application", column) for column in _columns_in(method, columns)]
+        if name in columns:
+            return [("application", name)]
+        return []
+    if not _kept_attribute(name, columns):
+        return []
+    return [("application", name)]
+
+
+def _kept_attribute(name: str, columns: set[str]) -> bool:
+    if name in _SKIP_ATTRIBUTES or name in {"created_at", "updated_at", "application_id"}:
+        return False
+    if columns and name not in columns:
+        return False
+    return True
+
+
+def _columns_in(body: str, columns: set[str]) -> list[str]:
+    names = [
+        column for column in columns
+        if column not in _SKIP_ATTRIBUTES and column not in {"created_at", "updated_at", "application_id"}
+    ]
+    if not names:
+        return []
+    pattern = re.compile(r"\b(" + "|".join(re.escape(name) for name in sorted(names, key=len, reverse=True)) + r")\??\b")
+    found: list[str] = []
+    for match in pattern.finditer(body):
+        column = match.group(1)
+        if column not in found:
+            found.append(column)
+    return found
+
+
+def _model_method(root: Path, association: str, name: str) -> str:
+    models = root / "app" / "models"
+    if not models.is_dir():
+        return ""
+    path = models / f"{association}.rb"
+    if not path.is_file():
+        matches = list(models.rglob(f"{association}.rb"))
+        path = matches[0] if matches else path
+    return _method(_read(path), name) if path.is_file() else ""
+
+
+def _table_columns(tables: dict[str, set[str]], association: str) -> set[str]:
+    if not tables:
+        return set()
+    plural = _plural(association)
+    if plural in tables:
+        return tables[plural]
+    return tables.get(association, set())
+
+
+def _plural(word: str) -> str:
+    if word.endswith("y") and len(word) > 1 and word[-2] not in "aeiou":
+        return word[:-1] + "ies"
+    if word.endswith(("s", "x", "ch", "sh")):
+        return word + "es"
+    return word + "s"
+
+
+def _model_name(association: str) -> str:
+    return "".join(part.capitalize() for part in association.split("_"))
+
+
+def _schema_tables(root: Path) -> dict[str, set[str]]:
+    text = _read(root / "db" / "schema.rb")
+    tables: dict[str, set[str]] = {}
+    current = ""
+    for line in text.splitlines():
+        match = re.match(r'\s*create_table "(\w+)"', line)
+        if match:
+            current = match.group(1)
+            tables[current] = set()
+            continue
+        if current and line.strip() == "end":
+            current = ""
+            continue
+        column = re.match(r'\s*t\.\w+ "(\w+)"', line)
+        if current and column:
+            tables[current].add(column.group(1))
+    return tables
+
+
+def _ruby_methods(source: str) -> list[tuple[str, str]]:
+    matches = list(re.finditer(r"(?m)^[ \t]*def ([^\s(]+)", source))
+    methods: list[tuple[str, str]] = []
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(source)
+        methods.append((match.group(1), source[match.end():end]))
+    return methods
 
 
 def _mark_choices(nodes: dict[str, dict], edges: list[dict]) -> None:
@@ -891,6 +1261,9 @@ def _spread_routes(placed: list[dict], edges: list[dict]) -> list[dict]:
 
 def seal_chart(chart: dict, spine_ids: list[str]) -> dict:
     """Record the spine, and attach Spread when it crosses less than Spine."""
+    for edge in chart.get("edges") or []:
+        edge.pop("_source", None)
+        edge.pop("_token", None)
     spine = set(spine_ids)
     for node in chart.get("nodes") or []:
         if node.get("id") in spine:
@@ -947,6 +1320,199 @@ def _line_number(text: str, needles: list[str]) -> int:
             if needle in line:
                 return number
     return 1
+
+
+def _attach_questions(root: Path, node: dict, controller: str) -> None:
+    questions = page_questions(root, controller)
+    if not questions:
+        return
+    node["questions"] = questions
+    node["detail"] = f"{node['detail']}\n" + "\n".join(questions)
+
+
+def page_questions(root: Path, controller: str) -> list[str]:
+    """Visible questions on the page a controller renders.
+
+    A label or a fieldset legend is a question. Day, month, and year parts of a
+    date are not, and neither is a question shown only when a condition is false.
+    The wording comes from the form's locale, or from the legend text itself.
+    """
+    if not controller.endswith("_controller.rb"):
+        return []
+    source = _read(root / controller)
+    view = _controller_view(root, controller)
+    if not view:
+        return []
+    labels = _attribute_labels(root, _form_scope(source))
+    return _questions_in_view(view, labels, set())
+
+
+def _controller_view(root: Path, controller: str) -> Path | None:
+    relative = controller[len("app/controllers/"):-len("_controller.rb")]
+    folder = root / "app" / "views" / relative
+    for name in ("index.html.slim", "show.html.slim", "new.html.slim"):
+        path = folder / name
+        if path.is_file():
+            return path
+    return None
+
+
+def _form_scope(source: str) -> str:
+    match = re.search(r"@form\s*=\s*((?:[A-Z]\w*::)+[A-Z]\w*)\.new", source)
+    if not match:
+        return ""
+    parts = []
+    for piece in match.group(1).split("::"):
+        parts.append(re.sub(r"(?<!^)(?=[A-Z])", "_", piece).lower())
+    return "/".join(parts)
+
+
+def _attribute_labels(root: Path, scope: str) -> dict[str, str]:
+    if not scope:
+        return {}
+    locale = root / "config" / "locales"
+    if not locale.is_dir():
+        return {}
+    labels: dict[str, str] = {}
+    for path in sorted(locale.rglob("*.yml")):
+        for key, value in _yaml_attributes(_read(path), scope).items():
+            labels.setdefault(key, value)
+    return labels
+
+
+def _yaml_attributes(text: str, scope: str) -> dict[str, str]:
+    lines = text.splitlines()
+    found = -1
+    indent = 0
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped in {f"{scope}:", f"'{scope}':", f'"{scope}":'}:
+            found = index
+            indent = len(line) - len(line.lstrip(" "))
+            break
+    if found < 0:
+        return {}
+    labels: dict[str, str] = {}
+    for line in lines[found + 1:]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        current = len(line) - len(line.lstrip(" "))
+        if current <= indent:
+            break
+        match = re.match(r"^(\s*)([A-Za-z0-9_]+):\s*(.*?)\s*$", line)
+        if not match or len(match.group(1)) != indent + 2:
+            continue
+        value = _yaml_scalar(match.group(3))
+        if value:
+            labels[match.group(2)] = value
+    return labels
+
+
+def _questions_in_view(view: Path, labels: dict[str, str], seen: set[Path]) -> list[str]:
+    if view in seen or not view.is_file():
+        return []
+    seen.add(view)
+    lines = _read(view).splitlines()
+    questions: list[str] = []
+    skipped: list[tuple[int, bool]] = []
+
+    def skipping() -> bool:
+        return any(skip for _, skip in skipped)
+
+    for index, line in enumerate(lines):
+        indent = len(line) - len(line.lstrip(" "))
+        while skipped and indent <= skipped[-1][0]:
+            skipped.pop()
+        stripped = line.strip()
+        if not stripped or stripped.startswith("/"):
+            continue
+        if _opens_skip(stripped) or _opens_else(stripped) or stripped.startswith("aside"):
+            skipped.append((indent, True))
+            continue
+        if _opens_if(stripped):
+            skipped.append((indent, False))
+            continue
+        if skipping():
+            continue
+        partial = _rendered_partial(view, stripped)
+        if partial is not None:
+            for question in _questions_in_view(partial, labels, seen):
+                _add_question(questions, question)
+            continue
+        legend = re.match(r"^legend\.govuk-fieldset__legend(?:\s+(\S.*))?$", stripped)
+        if legend:
+            text = (legend.group(1) or "").strip()
+            if text.startswith("="):
+                text = ""
+            _add_question(questions, text or _translated(_block(lines, index, indent), labels, ""))
+            continue
+        label = re.search(r"=\s*f\.label\s+:(\w+)", stripped)
+        if not label or _skipped_label(label.group(1), stripped):
+            continue
+        _add_question(questions, _translated(_block(lines, index, indent), labels, label.group(1)))
+    return questions
+
+
+def _opens_skip(line: str) -> bool:
+    return bool(re.match(r"^-\s*if\s*!", line) or re.match(r"^-\s*unless\b", line))
+
+
+def _opens_else(line: str) -> bool:
+    return bool(re.match(r"^-\s*else\b", line))
+
+
+def _opens_if(line: str) -> bool:
+    return bool(re.match(r"^-\s*if\b", line)) and not _opens_skip(line)
+
+
+def _skipped_label(name: str, line: str) -> bool:
+    if name.startswith(("day_", "month_", "year_")):
+        return True
+    return "errors" in line or "class: 'error'" in line or 'class: "error"' in line
+
+
+def _block(lines: list[str], index: int, indent: int) -> list[str]:
+    collected = [lines[index]]
+    for line in lines[index + 1:]:
+        if not line.strip():
+            collected.append(line)
+            continue
+        if len(line) - len(line.lstrip(" ")) <= indent:
+            break
+        collected.append(line)
+    return collected
+
+
+def _translated(block: list[str], labels: dict[str, str], attribute: str) -> str:
+    for line in block:
+        match = re.search(r"""=\s*t\(\s*['"]([A-Za-z0-9_]+)['"]""", line)
+        if not match or match.group(1).endswith("_hint"):
+            continue
+        return labels.get(match.group(1)) or labels.get(attribute, "")
+    return labels.get(attribute, "")
+
+
+def _rendered_partial(view: Path, line: str) -> Path | None:
+    match = re.search(r"""=\s*render\(\s*['"]([^'"]+)['"]|=\s*render\s+['"]([^'"]+)['"]""", line)
+    if not match:
+        return None
+    name = match.group(1) or match.group(2)
+    if name.startswith(("shared/", "/")):
+        return None
+    parts = name.split("/")
+    file = parts[-1]
+    if not file.startswith("_"):
+        file = f"_{file}"
+    if not file.endswith(".slim"):
+        file += ".html.slim"
+    path = view.parent.joinpath(*parts[:-1]) / file
+    return path if path.is_file() else None
+
+
+def _add_question(questions: list[str], text: str) -> None:
+    cleaned = " ".join(text.split())
+    if cleaned and cleaned not in questions:
+        questions.append(cleaned)
 
 
 def _yaml_scalar(raw: str) -> str:
