@@ -77,6 +77,7 @@ class _Table:
     columns: list[_Column] = field(default_factory=list)
     models: list[str] = field(default_factory=list)
     polymorphic: bool = False
+    memory: bool = False
 
     def as_dict(self, shown: list[_Column], more: int, focused: bool) -> dict:
         payload = {
@@ -140,7 +141,8 @@ def entity_diagram(root: Path, focus: str | None = None) -> dict:
     """Tables and associations in one checkout. ``focus`` keeps one table and its neighbours."""
     tables, edges, unresolved, has_schema = _load(root)
     catalogue = _model_catalogue(tables)
-    note = _note(has_schema, bool(tables), unresolved)
+    memory = any(table.memory for table in tables.values())
+    note = _note(has_schema, bool(tables), unresolved, memory)
     asked = " ".join((focus or "").split())
     chosen = _match_focus(asked, tables) if asked else ""
     total = len(tables)
@@ -151,7 +153,10 @@ def entity_diagram(root: Path, focus: str | None = None) -> dict:
         edges = []
     elif chosen:
         tables, edges = _focus(tables, edges, chosen)
-        note = f"{_label(tables[chosen])} and the tables it joins. {len(tables)} of {total} tables. {note}"
+        if tables[chosen].memory:
+            note = f"{_label(tables[chosen])}. {_memory_note()}"
+        else:
+            note = f"{_label(tables[chosen])} and the tables it joins. {len(tables)} of {total} tables. {note}"
     shown = [
         _present(table, bool(chosen), chosen)
         for table in sorted(tables.values(), key=lambda item: (item.polymorphic, item.name))
@@ -210,7 +215,8 @@ def search_columns(root: Path, query: str) -> dict:
     """
     asked = " ".join((query or "").split())
     tables, _, _, has_schema = _load(root)
-    note = _column_note(has_schema)
+    memory = any(table.memory for table in tables.values())
+    note = _column_note(has_schema, memory)
     if not asked:
         return {
             "columns": [],
@@ -551,9 +557,16 @@ def rails_console(root: Path, name: str, reference: str) -> dict:
         for edge in edges
         if edge.kind == "through" and edge.source == start
     })
+    note = _rails_note(root_class, raw_reference, through)
+    if chosen.memory:
+        note = (
+            f"{root_class} is built in memory in this checkout as the questions are answered, "
+            "then posted to the staff application, which stores the row. "
+            f"Run this in the staff console to load {raw_reference}."
+        )
     return {
         "code": "\n\n".join([_PRINT_MARKDOWN, "\n".join(lines), _print_calls(variables)]),
-        "note": _rails_note(root_class, raw_reference, through),
+        "note": note,
         "message": "",
         "table": start,
         "reference": raw_reference,
@@ -927,6 +940,9 @@ def _load(root: Path) -> tuple[dict[str, _Table], list[_Edge], int, bool]:
     models = _parse_models(root)
     _attach_models(tables, models)
     edges, unresolved = _associations(tables, models, "db/schema.rb")
+    if not tables:
+        tables = _memory_tables(root)
+        edges, unresolved = [], 0
     _mark_references(tables, edges)
     return tables, edges, unresolved, bool(schema_text)
 
@@ -1039,7 +1055,7 @@ def _present(table: _Table, focused_view: bool, chosen: str) -> dict:
     # A focused table shows a few more columns than its neighbours. The rest
     # stay counted in ``more`` so a hub such as Application does not become a poster.
     cap = 12 if focused_view and table.name == chosen else _COLUMN_CAP
-    if table.polymorphic:
+    if table.polymorphic or table.memory:
         shown, more = table.columns, 0
     else:
         shown, more = _overview(table.columns, cap)
@@ -1064,7 +1080,9 @@ def _subtitle(table: _Table) -> str:
     return ", ".join(table.models)
 
 
-def _note(has_schema: bool, has_tables: bool, unresolved: int) -> str:
+def _note(has_schema: bool, has_tables: bool, unresolved: int, memory: bool = False) -> str:
+    if memory:
+        return _memory_note()
     if not has_tables:
         if has_schema:
             return "The schema has no application tables."
@@ -1109,10 +1127,94 @@ def _search_key(value: str) -> str:
     return value.lower().replace("_", "").replace(" ", "")
 
 
-def _column_note(has_schema: bool) -> str:
+def _column_note(has_schema: bool, memory: bool = False) -> str:
+    if memory:
+        return "Columns are the attributes declared on the in-memory model. This checkout has no db/schema.rb."
     if not has_schema:
         return "No db/schema.rb was found, so there are no columns to search."
     return "Columns come from db/schema.rb. Framework tables are left out."
+
+
+def _memory_note() -> str:
+    return (
+        "This checkout has no database. The model is built in memory as the questions are answered, "
+        "then posted to the staff application, which stores the row."
+    )
+
+
+_ACTIVE_TYPES = {
+    "boolean": "boolean",
+    "integer": "integer",
+    "string": "string",
+    "date": "date",
+    "datetime": "datetime",
+    "decimal": "decimal",
+    "float": "float",
+    "hash_value": "jsonb",
+}
+
+
+def _memory_tables(root: Path) -> dict[str, _Table]:
+    """ActiveModel classes that hold answers when the checkout has no database."""
+    folder = root / "app" / "models"
+    tables: dict[str, _Table] = {}
+    if not folder.is_dir():
+        return tables
+    for path in sorted(folder.rglob("*.rb")):
+        relative = path.relative_to(root).as_posix()
+        if "/forms/" in f"/{relative}" or "/concerns/" in f"/{relative}":
+            continue
+        if not path.is_file() or path.stat().st_size > 500_000:
+            continue
+        table = _memory_table(path.read_text(encoding="utf-8", errors="replace"), relative)
+        if table and table.name not in tables:
+            tables[table.name] = table
+    return tables
+
+
+def _memory_table(text: str, path: str) -> _Table | None:
+    class_name = ""
+    class_line = 1
+    active = False
+    columns: list[_Column] = []
+    depth = 0
+    class_depth: int | None = None
+    for number, raw in enumerate(text.splitlines(), start=1):
+        code = _strip_comment(raw).strip()
+        if class_depth is None and code:
+            match = re.match(r"^class\s+(\w+)\b", code)
+            if match:
+                class_name = match.group(1)
+                class_line = number
+                class_depth = depth
+        elif class_depth is not None and depth == class_depth + 1 and code:
+            if re.match(r"^include\s+ActiveModel::Model\b", code):
+                active = True
+            attribute = re.match(r"^attribute\s+:(\w+)\s*,\s*:(\w+)", code)
+            if attribute:
+                columns.append(_Column(
+                    name=attribute.group(1),
+                    type_name=_ACTIVE_TYPES.get(attribute.group(2), "string"),
+                    path=path,
+                    line=number,
+                ))
+        if code:
+            depth += len(_OPEN.findall(code)) + code.count("{")
+            depth -= len(_CLOSE.findall(code)) + code.count("}")
+            if depth < 0:
+                depth = 0
+        if class_depth is not None and depth <= class_depth and number > class_line:
+            break
+    if not active or not class_name or not columns:
+        return None
+    return _Table(
+        name=_pluralize(_underscore(class_name)),
+        path=path,
+        line=class_line,
+        columns=columns,
+        models=[class_name],
+        memory=True,
+    )
 
 
 def _focus(tables: dict[str, _Table], edges: list[_Edge], chosen: str) -> tuple[dict[str, _Table], list[_Edge]]:

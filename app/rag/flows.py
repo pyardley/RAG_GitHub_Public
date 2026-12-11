@@ -125,26 +125,30 @@ def public_chart(root: Path) -> dict | None:
     edges = _public_edges(pages, nodes, helper, ni, navigation)
     if len(nodes) < 2 or not edges:
         return None
+    _annotate_public_rules(edges, root)
     _mark_choices(nodes, edges)
     order = _public_order(pages)
     _place(list(nodes.values()), order, shared={"refund": ("confirmation", 1)})
     _route(list(nodes.values()), edges)
+    ordered = [nodes[step_id] for step_id in order if step_id in nodes]
+    ordered.extend(node for node in nodes.values() if node not in ordered)
     return seal_chart({
         "title": "Apply for help with fees",
         "note": (
             "Each box opens the file for that step. "
             "A label on an arrow is the answer that chooses it. "
-            "An arrow with no label follows the question list in config/settings.yml."
+            "An arrow with no label follows the question list in config/settings.yml. "
+            "With an attributes file loaded, the path those values take is highlighted, and a box shows the online-application value that step saves."
         ),
-        "nodes": list(nodes.values()),
+        "nodes": ordered,
         "edges": edges,
     }, order)
 
 
 def staff_charts(root: Path) -> list[dict]:
-    """Paper processing, evidence check, and part payment, when those controllers exist."""
+    """Paper processing, online lookup, evidence check, and part payment, when those controllers exist."""
     charts = []
-    for builder in (paper_chart, evidence_chart, part_payment_chart):
+    for builder in (paper_chart, online_chart, evidence_chart, part_payment_chart):
         chart = builder(root)
         if chart and chart["edges"]:
             charts.append(chart)
@@ -243,6 +247,119 @@ def paper_chart(root: Path) -> dict | None:
         "nodes": list(nodes.values()),
         "edges": edges,
     }, order)
+
+
+def online_chart(root: Path) -> dict | None:
+    """Staff look up a reference and finish an application the applicant entered online."""
+    home = _read(root / "app/controllers/home_controller.rb")
+    controller = _read(root / "app/controllers/online_applications_controller.rb")
+    helper = _read(root / "app/helpers/online_application_helper.rb")
+    search = _read(root / "app/services/online_application_search.rb")
+    benefits = _read(root / "app/controllers/online_application_benefits_controller.rb")
+    if "def online_search" not in home or "def edit" not in controller or "def decide_next_step" not in helper:
+        return None
+    nodes: dict[str, dict] = {}
+    _add(nodes, root, "start", "Look up an online application", [
+        "app/controllers/home_controller.rb",
+    ], ["def online_search"])
+    _add(nodes, root, "details", "Application details", [
+        "app/controllers/online_applications_controller.rb",
+    ], ["def edit"])
+    if "def approve" in controller:
+        nodes["approve"] = _node("approve", "Fee approval", "app/controllers/online_applications_controller.rb", controller, ["def approve"])
+    if "def edit" in benefits:
+        _add(nodes, root, "evidence", "Benefit evidence", [
+            "app/controllers/online_application_benefits_controller.rb",
+        ], ["def edit"])
+    _add(nodes, root, "summary", "Check details", [
+        "app/controllers/online_applications_controller.rb",
+    ], ["def show"])
+    _add(nodes, root, "confirmation", "Confirmation", [
+        "app/controllers/online_applications_controller.rb",
+    ], ["def complete"])
+    nodes["stopped"] = _node("stopped", "Cannot process", "app/controllers/home_controller.rb", home, ["def online_search"], kind="end")
+    nodes["declined"] = _node("declined", "Cannot process", "app/controllers/home_controller.rb", home, ["def online_search"], kind="end")
+    if "evidence" in nodes:
+        nodes["halted"] = _node("halted", "Cannot process", "app/controllers/online_application_benefits_controller.rb", benefits, ["def edit"], kind="end")
+    facts = _journey_facts(root)
+    guide = controller + "\n" + helper
+    edges: list[dict] = []
+    _when(edges, nodes, search, "edit_online_application_path", "start", "details", "Found", _online_found_rule())
+    _when(edges, nodes, search, "edit_online_application_path", "start", "stopped", "Already processed", {"not": {"blank": ["Application"]}})
+    _when(edges, nodes, search, "not_found", "start", "stopped", "Not found", {"else": True})
+    _when(edges, nodes, guide, "root_url", "details", "declined", "No discretion", {"eq": ["OnlineApplication", "discretion_applied", False]})
+    _when(edges, nodes, guide, "action: :approve", "details", "approve", "Fee needs approval", _online_fee_rule(facts))
+    _when(edges, nodes, guide, "benefits_online_application_path", "details", "evidence", "Needs evidence", _online_evidence_rule(facts))
+    _when(edges, nodes, guide, "action: :show", "details", "summary", "Ready to check", {"else": True} if facts["fee"] is not None else None)
+    _when(edges, nodes, guide, "action: :show", "approve", "summary", "Approved")
+    _when(edges, nodes, benefits, "online_application_path", "evidence", "summary", "Evidence recorded", _online_evidence_continue_rule())
+    _when(edges, nodes, benefits, "take_user_home", "evidence", "halted", "Cannot process", {"else": True})
+    show = _read(root / "app/views/online_applications/show.html.slim")
+    _when(edges, nodes, show, "complete_online_application_path", "summary", "confirmation", "Complete processing")
+    if not edges:
+        return None
+    if "confirmation" in nodes:
+        nodes["confirmation"]["kind"] = "end"
+        _attach_confirmation_outcomes(root, nodes["confirmation"])
+    _mark_choices(nodes, edges)
+    _attach_decisions(root, nodes, edges)
+    # The path staff follow when the reference is new sits in one column.
+    # Fee approval, benefit evidence, and the lookup stop sit beside the step that sends them there.
+    order = ["start", "details", "summary", "confirmation"]
+    _place_online(nodes, order)
+    _apply_routes(list(nodes.values()), edges)
+    return seal_chart({
+        "title": "Process an online application",
+        "note": (
+            "Staff look up a reference from the home page. The applicant has already entered the details. "
+            "An arrow is a redirect. A reference that already has an application stops here, because it has been processed."
+        ),
+        "nodes": list(nodes.values()),
+        "edges": edges,
+    }, order)
+
+
+def _place_online(nodes: dict[str, dict], order: list[str]) -> None:
+    """Main path in column 0. Each way out sits beside the step that sends the case there."""
+    _place(list(nodes.values()), order)
+    row = {"start": 0, "stopped": 0, "details": 1, "approve": 1, "declined": 2}
+    if "evidence" in nodes:
+        row["evidence"] = 3
+        row["halted"] = 4
+        row["summary"] = 5
+    else:
+        row["summary"] = 3
+    row["confirmation"] = row["summary"] + 1
+    column = {
+        "start": 0, "details": 0, "summary": 0, "confirmation": 0,
+        "stopped": 1, "approve": 1, "declined": 1, "evidence": 1, "halted": 1,
+    }
+    for node in nodes.values():
+        if node["id"] in row:
+            node["row"] = row[node["id"]]
+        node["column"] = column.get(node["id"], 1)
+
+
+def _apply_routes(nodes: list[dict], edges: list[dict]) -> None:
+    """Use the spread routes so a clear column stays a straight arrow."""
+    placed = [{"id": node["id"], "row": node["row"], "column": node["column"]} for node in nodes]
+    routed = {(item["from"], item["to"], item["label"]): item for item in _spread_routes(placed, edges)}
+    for edge in edges:
+        item = routed.get((edge["from"], edge["to"], edge.get("label") or ""))
+        if not item:
+            continue
+        edge["route"] = item["route"]
+        for key in ("lane", "channel", "gutter"):
+            if key in item:
+                edge[key] = item[key]
+    by_id = {node["id"]: node for node in nodes}
+    for edge in edges:
+        source = by_id.get(edge["from"])
+        target = by_id.get(edge["to"])
+        if source and target and abs(source["column"] - target["column"]) == 1 and abs(source["row"] - target["row"]) == 1:
+            edge["route"] = "side"
+            for key in ("lane", "channel", "gutter"):
+                edge.pop(key, None)
 
 
 def evidence_chart(root: Path) -> dict | None:
@@ -456,6 +573,67 @@ def _link(edges: list[dict], nodes: dict[str, dict], src: str, dst: str, label: 
         edges.append({"from": source, "to": target, "label": label})
 
 
+def _annotate_public_rules(edges: list[dict], root: Path) -> None:
+    """Record the online-application value that chooses each answer."""
+    scheme = _ucd_scheme(root)
+    no_income: dict = {"eq": ["OnlineApplication", "income", 0]}
+    if scheme:
+        no_income = {"all": [
+            no_income,
+            {"not": {"eq": ["OnlineApplication", "calculation_scheme", scheme]}},
+        ]}
+    extra = {"all": [
+        _truthy("min_threshold_exceeded"),
+        {"not": _truthy("max_threshold_exceeded")},
+    ]}
+    skip = {"any": [
+        {"present": ["OnlineApplication", "ho_number"]},
+        {"eq": ["OnlineApplication", "over_16", False]},
+    ]}
+    rules = {
+        ("applying_on_behalf", "On behalf"): _truthy("applying_on_behalf"),
+        ("applying_on_behalf", "For themselves"): {"else": True},
+        ("national_insurance", "No NI number"): {"eq": ["OnlineApplication", "ni_number_present", False]},
+        ("national_insurance", "Has an NI number"): {"else": True},
+        ("marital_status", "Married"): {"all": [_truthy("married"), _truthy("ni_number_present")]},
+        ("marital_status", "Not married"): {"else": True},
+        ("over_16", "16 or over"): _truthy("over_16"),
+        ("over_16", "Under 16"): {"else": True},
+        ("applicant_address", "Legal representative"): _truthy("legal_representative"),
+        ("applicant_address", "Not a representative"): {"else": True},
+        ("savings_and_investment", "Under 16 or HO number"): {"all": [{"not": extra}, skip]},
+        ("savings_and_investment", "No further savings"): {"all": [{"not": extra}, {"not": skip}]},
+        ("savings_and_investment", "Further savings"): {"else": True},
+        ("savings_and_investment_extra", "Under 16 or HO number"): skip,
+        ("savings_and_investment_extra", "Otherwise"): {"else": True},
+        ("benefit", "On a listed benefit"): _truthy("benefits"),
+        ("benefit", "Not on those benefits"): {"else": True},
+        ("income_kind", "No income"): no_income,
+        ("income_kind", "Has income"): {"else": True},
+        ("contact", "Refund"): _truthy("refund"),
+        ("contact", "Not a refund"): {"else": True},
+        ("submit", "Refund accepted"): _truthy("refund"),
+        ("submit", "Accepted"): {"else": True},
+    }
+    for edge in edges:
+        rule = rules.get((edge["from"], edge.get("label") or ""))
+        if rule:
+            edge["rule"] = rule
+
+
+def _truthy(attribute: str) -> dict:
+    """True in Ruby, or the string the staff table stores for that boolean."""
+    return {"any": [
+        {"eq": ["OnlineApplication", attribute, True]},
+        {"eq": ["OnlineApplication", attribute, "true"]},
+    ]}
+
+
+def _ucd_scheme(root: Path) -> str:
+    match = re.search(r"ucd_schema\s*=\s*:([A-Za-z0-9_]+)", _read(root / "config/application.rb"))
+    return match.group(1) if match else ""
+
+
 def _prefix_nodes(root: Path, nodes: dict[str, dict]) -> None:
     home = _read(root / "app/views/home/index.html.slim")
     checklist = _read(root / "app/views/home/checklist/_checklist.html.slim")
@@ -510,7 +688,7 @@ def _question_node(root: Path, symbol: str, settings: str, labels: dict[str, str
         needles = [f"- :{symbol}"]
     else:
         needles = ["class ", "module "]
-    return _node(
+    node = _node(
         _page_id(symbol),
         label,
         path,
@@ -518,6 +696,155 @@ def _question_node(root: Path, symbol: str, settings: str, labels: dict[str, str
         needles,
         detail=f"{full or label}\n{path}",
     )
+    _attach_saved_attributes(root, node, path, text)
+    return node
+
+
+def _attach_saved_attributes(root: Path, node: dict, path: str, text: str) -> None:
+    """Name each column this question form writes onto the online application."""
+    if not text or not path.endswith(".rb"):
+        return
+    keys = _exported_attributes(root, path, text)
+    if not keys:
+        return
+    node["questions"] = keys
+    node["inputs"] = [f"OnlineApplication.{key}" for key in keys]
+    node["detail"] = f"{node['detail']}\n" + "\n".join(keys)
+
+
+def _exported_attributes(root: Path, path: str, text: str) -> list[str]:
+    """Columns named by export_params, including a hash returned by a method it calls."""
+    sources = _form_sources(root, path, text)
+    symbols = _symbol_methods(sources)
+    body = ""
+    for source in sources:
+        found = _method(source, "export_params")
+        if found and "raise " not in found:
+            body = found
+            break
+    if not body:
+        return []
+    keys: list[str] = []
+
+    def add(name: str) -> None:
+        if name and name not in keys:
+            keys.append(name)
+
+    def add_symbols(found: str) -> None:
+        for name in _top_hash_keys(found):
+            if _rocket_only(found, name):
+                add(symbols.get(name, ""))
+            else:
+                add(name)
+
+    def add_assigns(found: str) -> None:
+        for name in re.findall(r"\[:([a-z_][a-z0-9_]*)\]", found):
+            add(name)
+
+    add_symbols(body)
+    for called in re.findall(r"\b([a-z_][a-z0-9_]*)\b", body):
+        if called in _EXPORT_WORDS or called in keys:
+            continue
+        for source in sources:
+            method = _method(source, called)
+            if method:
+                add_symbols(method)
+                add_assigns(method)
+                break
+    add_assigns(body)
+    return keys
+
+
+_EXPORT_WORDS = {
+    "if", "unless", "return", "end", "true", "false", "nil", "export", "case", "when",
+    "else", "and", "or", "not", "do", "self", "raise", "super",
+}
+
+
+def _rocket_only(body: str, name: str) -> bool:
+    """A name used as ``method => value`` is not itself a column."""
+    return bool(re.search(rf"\b{re.escape(name)}\s*=>", body)) and not re.search(
+        rf"(?:^|[{{,\n])\s*{re.escape(name)}\s*:", body
+    )
+
+
+def _form_sources(root: Path, path: str, text: str) -> list[str]:
+    sources = [text]
+    seen = {path.replace("\\", "/")}
+    current = text
+    forms = root / "app" / "models" / "forms"
+    for _level in range(4):
+        match = re.search(r"class \w+ < ([\w:]+)", current)
+        if not match or not forms.is_dir():
+            break
+        parent = re.sub(r"(?<!^)(?=[A-Z])", "_", match.group(1).split("::")[-1]).lower()
+        found = next(forms.rglob(f"{parent}.rb"), None)
+        if found is None:
+            break
+        relative = str(found.relative_to(root)).replace("\\", "/")
+        if relative in seen:
+            break
+        seen.add(relative)
+        current = _read(found)
+        sources.append(current)
+    return sources
+
+
+def _symbol_methods(sources: list[str]) -> dict[str, str]:
+    symbols: dict[str, str] = {}
+    for source in sources:
+        for match in re.finditer(r"def ([a-z_][a-z0-9_]*)\??\s*\n\s*:([a-z_][a-z0-9_]*)\b", source):
+            symbols.setdefault(match.group(1), match.group(2))
+    return symbols
+
+
+def _top_hash_keys(body: str) -> list[str]:
+    """Symbol keys of hashes in ``body``, ignoring a hash nested inside another."""
+    keys: list[str] = []
+    depth = 0
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if char in "'\"":
+            quote = char
+            index += 1
+            while index < len(body) and body[index] != quote:
+                index += 2 if body[index] == "\\" else 1
+            index += 1
+            continue
+        if char == "#":
+            end = body.find("\n", index)
+            index = len(body) if end < 0 else end
+            continue
+        if char == "{":
+            depth += 1
+            index += 1
+            continue
+        if char == "}":
+            depth = max(0, depth - 1)
+            index += 1
+            continue
+        if depth == 1 and _starts_hash_entry(body, index):
+            match = re.match(r"([a-z_][a-z0-9_]*)\s*:", body[index:])
+            if match:
+                keys.append(match.group(1))
+                index += match.end()
+                continue
+            rocket = re.match(r"([a-z_][a-z0-9_]*)\s*=>", body[index:])
+            if rocket:
+                keys.append(rocket.group(1))
+                index += rocket.end()
+                continue
+        index += 1
+    return keys
+
+
+def _starts_hash_entry(body: str, index: int) -> bool:
+    """A key follows ``{``, a comma, or a new line. ``value : nil`` is a ternary."""
+    cursor = index - 1
+    while cursor >= 0 and body[cursor] in " \t":
+        cursor -= 1
+    return cursor < 0 or body[cursor] in "{\n,"
 
 
 def _locale_labels(root: Path) -> dict[str, str]:
@@ -651,6 +978,44 @@ def _partner_rule(facts: dict) -> dict | None:
         {"eq": ["Applicant", "married", True]},
         {"present": ["Applicant", "ni_number"]},
     ]}
+
+
+def _online_fee_rule(facts: dict) -> dict | None:
+    if facts["fee"] is None:
+        return None
+    return {"cmp": ["OnlineApplication", "fee", ">=", facts["fee"]]}
+
+
+def _online_found_rule() -> dict:
+    income_missing = {"all": [
+        {"eq": ["OnlineApplication", "benefits", False]},
+        {"eq": ["OnlineApplication", "income", None]},
+        {"eq": ["OnlineApplication", "income_min_threshold_exceeded", None]},
+        {"eq": ["OnlineApplication", "income_max_threshold_exceeded", None]},
+    ]}
+    return {"all": [
+        {"not": {"blank": ["OnlineApplication"]}},
+        {"blank": ["Application"]},
+        {"not": income_missing},
+    ]}
+
+
+def _online_evidence_rule(facts: dict) -> dict:
+    return {"all": [
+        {"eq": ["OnlineApplication", "benefits", True]},
+        {"neq": ["OnlineApplication", "min_threshold_exceeded", True]},
+        {"any": [
+            {"blank": ["BenefitCheck"]},
+            {"in": ["BenefitCheck", "dwp_result", facts["no_benefit"]]},
+        ]},
+    ]}
+
+
+def _online_evidence_continue_rule() -> dict:
+    return {"not": {"all": [
+        {"eq": ["OnlineApplication", "benefits_override", False]},
+        {"present": ["BenefitCheck", "error_message"]},
+    ]}}
 
 
 def _fee_rule(facts: dict) -> dict | None:
@@ -834,6 +1199,8 @@ def _attribute_pairs(root: Path, text: str, tables: dict[str, set[str]], source:
             pairs.extend(_root_attributes(root, tables, association, predicate))
         else:
             pairs.extend(_association_attributes(root, tables, association, attribute, predicate))
+    for match in re.finditer(r"\bonline_application\.([a-z_]+)\??", text):
+        pairs.extend(_association_attributes(root, tables, "online_application", match.group(1), False))
     for match in re.finditer(r"\bapplication\.([a-z_]+)\.update\(([^)]*)\)", text):
         columns = _table_columns(tables, match.group(1))
         for key in re.findall(r"\b([a-z_]+):", match.group(2)):
@@ -870,7 +1237,7 @@ def _form_attributes(source: str, text: str, tables: dict[str, set[str]]) -> lis
         return []
     columns = _table_columns(tables, association)
     pairs: list[tuple[str, str]] = []
-    for match in re.finditer(r"@form\.([a-z_]+)", text):
+    for match in re.finditer(r"(?:@form|\bform)\.([a-z_]+)", text):
         name = match.group(1)
         if _kept_attribute(name, columns):
             pairs.append((association, name))

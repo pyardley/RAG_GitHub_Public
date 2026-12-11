@@ -3575,6 +3575,69 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(refund["column"], 1)
         self.assertEqual(chart["title"], "Apply for help with fees")
         self.assertNotIn("layouts", chart)
+        self.assertEqual(chart["nodes"][0]["id"], "home")
+        on_behalf = next(edge for edge in chart["edges"] if edge["from"] == "applying_on_behalf" and edge["label"] == "On behalf")
+        self.assertEqual(on_behalf["rule"]["any"][0]["eq"][:2], ["OnlineApplication", "applying_on_behalf"])
+        themselves = next(edge for edge in chart["edges"] if edge["label"] == "For themselves")
+        self.assertEqual(themselves["rule"], {"else": True})
+        no_income = next(edge for edge in chart["edges"] if edge["label"] == "No income")
+        self.assertEqual(no_income["rule"], {"eq": ["OnlineApplication", "income", 0]})
+        has_income = next(edge for edge in chart["edges"] if edge["from"] == "income_kind" and edge["label"] == "Has income")
+        self.assertEqual(has_income["rule"], {"else": True})
+        refund = next(edge for edge in chart["edges"] if edge["from"] == "contact" and edge["label"] == "Refund")
+        self.assertEqual(refund["rule"]["any"][0]["eq"][:2], ["OnlineApplication", "refund"])
+
+    def test_a_public_step_records_the_attribute_it_saves(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_public_checkout(root)
+            _write(root, "app/models/forms/income_period.rb", (
+                "module Forms\n  class IncomePeriod < Base\n"
+                "    def export_params\n      { income: amount, income_period: income_period }\n    end\n"
+                "  end\nend\n"
+            ))
+            _write(root, "app/models/forms/base.rb", "module Forms\n  class Base\n    def export_params\n      raise NotImplementedError\n    end\n  end\nend\n")
+            _write(root, "app/models/forms/base_range.rb", (
+                "module Forms\n  class BaseRange < Base\n    def export_params\n"
+                "      { min_threshold_name => false, max_threshold_name => false }\n    end\n  end\nend\n"
+            ))
+            _write(root, "app/models/forms/savings_and_investment.rb", (
+                "module Forms\n  class SavingsAndInvestment < BaseRange\n"
+                "    def min_threshold_name\n      :min_threshold_exceeded\n    end\n"
+                "    def max_threshold_name\n      :max_threshold_exceeded\n    end\n"
+                "  end\nend\n"
+            ))
+            _write(root, "app/models/forms/personal_detail.rb", (
+                "module Forms\n  class PersonalDetail < Base\n    def export_params\n"
+                "      details = applicant_name\n      details[:partner_first_name] = partner_first_name\n      details\n"
+                "    end\n    def applicant_name\n      { title: title, first_name: first_name, last_name: last_name }\n"
+                "    end\n  end\nend\n"
+            ))
+            _write(root, "app/models/forms/fee.rb", (
+                "module Forms\n  class Fee < Base\n    def export_params\n"
+                "      { refund: paid, date_fee_paid: paid ? fee_dates_paid : nil }\n    end\n"
+                "    def fee_dates_paid\n      @date_paid = paid\n    end\n  end\nend\n"
+            ))
+            _write(root, "app/models/forms/income_kind.rb", (
+                "module Forms\n  class IncomeKind < Base\n    def export_params\n"
+                "      export = { income_kind: { applicant:, partner: } }\n      export[:income] = 0\n      export\n"
+                "    end\n  end\nend\n"
+            ))
+            chart = charts_for(root)[0]
+        income = next(node for node in chart["nodes"] if node["id"] == "income_period")
+        self.assertEqual(income["questions"], ["income", "income_period"])
+        self.assertEqual(income["inputs"], ["OnlineApplication.income", "OnlineApplication.income_period"])
+        savings = next(node for node in chart["nodes"] if node["id"] == "savings_and_investment")
+        self.assertEqual(savings["inputs"], [
+            "OnlineApplication.min_threshold_exceeded",
+            "OnlineApplication.max_threshold_exceeded",
+        ])
+        personal = next(node for node in chart["nodes"] if node["id"] == "personal_detail")
+        self.assertEqual(personal["questions"], ["title", "first_name", "last_name", "partner_first_name"])
+        kind = next(node for node in chart["nodes"] if node["id"] == "income_kind")
+        self.assertEqual(kind["questions"], ["income_kind", "income"])
+        fee = next(node for node in chart["nodes"] if node["id"] == "fee")
+        self.assertEqual(fee["questions"], ["refund", "date_fee_paid"])
 
     def test_staff_paper_journey_follows_the_redirects(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -3656,6 +3719,73 @@ class FlowTest(unittest.TestCase):
         part_edges = {(edge["from"], edge["to"], edge["label"]) for edge in part["edges"]}
         self.assertIn(("accuracy", "summary", "Saved"), part_edges)
         self.assertNotIn("return_letter", {node["id"] for node in part["nodes"]})
+
+    def test_staff_online_lookup_is_its_own_journey(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, "config/settings.yml", "fee_approval_threshold: 10000.01\n")
+            _write(root, "app/controllers/home_controller.rb", "class HomeController\n  def online_search\n  end\nend\n")
+            _write(root, "app/controllers/online_applications_controller.rb", (
+                "class OnlineApplicationsController\n"
+                "  def edit\n    @form = Forms::OnlineApplication.new(online_application)\n  end\n"
+                "  def update\n  end\n  def show\n  end\n  def complete\n  end\n"
+                "  def approve\n  end\n  def approve_save\n    redirect_to action: :show\n  end\n"
+                "  def online_application\n    @online_application ||= OnlineApplication.find(params[:id])\n  end\n"
+                "end\n"
+            ))
+            _write(root, "app/helpers/online_application_helper.rb", (
+                "module OnlineApplicationHelper\n"
+                "  def decide_next_step(form)\n"
+                "    if form.discretion_applied == false\n      discretion_not_applied_redirect(form)\n"
+                "    elsif form.fee < Settings.fee_approval_threshold\n      fee_under_threshold\n"
+                "    else\n      redirect_to action: :approve\n    end\n  end\n"
+                "  def fee_under_threshold\n"
+                "    if display_paper_evidence_page?\n"
+                "      redirect_to benefits_online_application_path(online_application)\n"
+                "    else\n      redirect_to action: :show\n    end\n  end\n"
+                "  def display_paper_evidence_page?\n"
+                "    return false if online_application.benefits == false\n    true\n  end\n"
+                "  def discretion_not_applied_redirect(form)\n    redirect_to root_url\n  end\n"
+                "end\n"
+            ))
+            _write(root, "app/services/online_application_search.rb", (
+                "class OnlineApplicationSearch\n  def online\n"
+                "    edit_online_application_path(@online_application)\n"
+                "    set_error_and_return_nil(:not_found)\n  end\nend\n"
+            ))
+            _write(root, "app/controllers/online_application_benefits_controller.rb", (
+                "class OnlineApplicationBenefitsController\n  def edit\n  end\n"
+                "  def decide_redirection\n    redirect_to online_application_path(online_application)\n"
+                "    take_user_home\n  end\nend\n"
+            ))
+            _write(root, "app/views/online_applications/show.html.slim", (
+                "= form_for @online_application, url: complete_online_application_path(@online_application) do |f|\n"
+            ))
+            charts = charts_for(root)
+        online = next(chart for chart in charts if chart["title"] == "Process an online application")
+        edges = {(edge["from"], edge["to"], edge["label"]) for edge in online["edges"]}
+        self.assertIn(("start", "details", "Found"), edges)
+        self.assertIn(("start", "stopped", "Already processed"), edges)
+        self.assertIn(("start", "stopped", "Not found"), edges)
+        self.assertIn(("details", "declined", "No discretion"), edges)
+        self.assertIn(("details", "approve", "Fee needs approval"), edges)
+        self.assertIn(("details", "evidence", "Needs evidence"), edges)
+        self.assertIn(("details", "summary", "Ready to check"), edges)
+        self.assertIn(("summary", "confirmation", "Complete processing"), edges)
+        details = next(node for node in online["nodes"] if node["id"] == "details")
+        self.assertIn("OnlineApplication.fee", details["decisions"])
+        self.assertIn("OnlineApplication.discretion_applied", details["decisions"])
+        self.assertIn("OnlineApplication.benefits", details["decisions"])
+        confirmation = next(node for node in online["nodes"] if node["id"] == "confirmation")
+        self.assertEqual(confirmation["kind"], "end")
+        approve = next(node for node in online["nodes"] if node["id"] == "approve")
+        self.assertEqual((details["column"], approve["column"]), (0, 1))
+        self.assertEqual(details["row"], approve["row"])
+        straight = {edge["label"] for edge in online["edges"] if edge["route"] == "straight"}
+        self.assertEqual(straight, {"Found", "Ready to check", "Complete processing", "Cannot process"})
+        discretion = next(edge for edge in online["edges"] if edge["label"] == "No discretion")
+        self.assertEqual(discretion["route"], "side")
+        self.assertEqual(discretion["to"], "declined")
 
     def test_page_objects_follow_the_buttons_that_are_clicked(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -4891,6 +5021,38 @@ class ErdTest(unittest.TestCase):
             diagram = entity_diagram(Path(tmp))
         self.assertEqual(diagram["tables"], [])
         self.assertIn("no ActiveRecord models", diagram["note"])
+
+    def test_an_in_memory_application_is_shown_without_a_schema(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, "app/models/online_application.rb", (
+                "class OnlineApplication\n"
+                "  include ActiveModel::Model\n"
+                "  attribute :married, :boolean\n"
+                "  attribute :fee, :integer\n"
+                "  attribute :last_name, :string\n"
+                "end\n"
+            ))
+            _write(root, "app/models/forms/fee.rb", (
+                "class Fee\n"
+                "  include ActiveModel::Model\n"
+                "  attribute :amount, :integer\n"
+                "end\n"
+            ))
+            diagram = entity_diagram(root)
+            script = rails_console(root, "OnlineApplication", "HWF-AHQ-NU6")
+        self.assertEqual([table["name"] for table in diagram["tables"]], ["online_applications"])
+        self.assertEqual(diagram["models"], [{
+            "model": "OnlineApplication",
+            "table": "online_applications",
+            "path": "app/models/online_application.rb",
+            "line": 1,
+        }])
+        columns = {column["name"]: column["type"] for column in diagram["tables"][0]["columns"]}
+        self.assertEqual(columns, {"married": "boolean", "fee": "integer", "last_name": "string"})
+        self.assertIn("no database", diagram["note"])
+        self.assertIn('OnlineApplication.find_by(reference: "HWF-AHQ-NU6")', script["code"])
+        self.assertIn("staff console", script["note"])
 
     def test_the_page_asks_for_one_repository(self):
         with tempfile.TemporaryDirectory() as tmp:
