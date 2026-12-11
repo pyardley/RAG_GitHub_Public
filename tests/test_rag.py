@@ -3604,6 +3604,10 @@ class FlowTest(unittest.TestCase):
         self.assertAlmostEqual(fee_edge["rule"]["cmp"][3], 10000.01)
         discretion = next(edge for edge in paper["edges"] if edge["from"] == "approve" and edge["to"] == "savings")
         self.assertEqual(discretion["rule"], {"neq": ["Detail", "discretion_applied", False]})
+        below_fee = next(edge for edge in paper["edges"] if edge["from"] == "details" and edge["to"] == "savings")
+        self.assertEqual(below_fee["rule"]["all"][0]["not"]["cmp"][:3], ["Detail", "fee", ">="])
+        self.assertAlmostEqual(below_fee["rule"]["all"][0]["not"]["cmp"][3], 10000.01)
+        self.assertEqual(below_fee["rule"]["all"][1], {"neq": ["Detail", "discretion_applied", False]})
         self.assertNotIn("_source", fee_edge)
         self.assertEqual(personal["questions"], [
             "First and middle names",
@@ -3613,6 +3617,15 @@ class FlowTest(unittest.TestCase):
             "National Insurance number",
             "Home Office reference number",
             "Select the applicant's marital status",
+        ])
+        self.assertEqual(personal["inputs"], [
+            "Applicant.first_name",
+            "Applicant.last_name",
+            "Applicant.postcode",
+            "Applicant.date_of_birth",
+            "Applicant.ni_number",
+            "Applicant.ho_number",
+            "Applicant.married",
         ])
         evidence = next(chart for chart in charts if chart["title"] == "Check evidence")
         evidence_edges = {(edge["from"], edge["to"], edge["label"]) for edge in evidence["edges"]}
@@ -4041,6 +4054,7 @@ def _write_staff_checkout(root: Path) -> None:
         "= f.label :ho_number, class: 'govuk-label'\n"
         "  =t('ho_number', scope: @form.i18n_scope)\n"
         "legend.govuk-fieldset__legend Select the applicant's marital status\n"
+        "  = f.radio_button :married, 'false'\n"
         "  = f.label t('married_false', scope: @form.i18n_scope), class: 'govuk-label'\n"
         "aside.govuk-grid-column-one-third\n"
         "  h2 Before you start\n"

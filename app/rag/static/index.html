@@ -733,7 +733,7 @@
         button: "Show",
         answer: false,
         k: false,
-        hint: "Leave this blank to draw a question list, redirects, or page objects. A decision tree with none of those starts at its opening step, such as /steps/opening/start_or_continue. Type a path to start at that step instead. Choose an attributes file, with each model name between ===, to highlight the path those values take and to fill the values into the decision boxes. Spine keeps the main path in one column. Spread, ELK, Dagre, d3-dag, and Graphviz draw the same steps another way. The number on each button is how many arrows cross, and overlapping boxes are counted beside it. Open a box in chooses the code on GitHub, the test page, the step definition on GitHub, or a sequence diagram of the calls in that step. The test site is the root address of that system. Ask about this journey once the chart is drawn."
+        hint: "Leave this blank to draw a question list, redirects, or page objects. A decision tree with none of those starts at its opening step, such as /steps/opening/start_or_continue. Type a path to start at that step instead. Choose an attributes file, with each model name between ===, to highlight the path those values take. Each question then shows the value that step sets, and a decision box shows the values that choose the next step. An attribute the file leaves out is nil. Spine keeps the main path in one column. Spread, ELK, Dagre, d3-dag, and Graphviz draw the same steps another way. The number on each button is how many arrows cross, and overlapping boxes are counted beside it. Open a box in chooses the code on GitHub, the test page, the step definition on GitHub, or a sequence diagram of the calls in that step. The test site is the root address of that system. Ask about this journey once the chart is drawn."
       },
       features: {
         label: "Feature or step",
@@ -3645,12 +3645,13 @@
       const nodes = (chart.nodes || []).map((node) => ({
         ...node,
         taken: false,
+        questions: flowInputValues(node.questions, node.inputs, record),
         decisions: flowDecisionValues(node.decisions, record)
       }));
       const edges = (chart.edges || []).map((edge) => ({ ...edge, taken: false }));
       const byId = new Map(nodes.map((node) => [node.id, node]));
       const pathLabels = [];
-      if (!flowChartHasFacts(edges, record)) return { ...chart, nodes, edges, pathLabels };
+      if (!flowChartHasFacts(edges)) return { ...chart, nodes, edges, pathLabels };
       let current = byId.get("start") || nodes[0];
       const seen = new Set();
       while (current && !seen.has(current.id)) {
@@ -3700,14 +3701,10 @@
       return labels;
     }
 
-    function flowChartHasFacts(edges, record) {
+    function flowChartHasFacts(edges) {
       const models = new Set();
       for (const edge of edges) flowRuleModels(edge.rule, models);
-      if (!models.size) return false;
-      return [...models].some((model) => {
-        const entry = record.models[model];
-        return entry && !entry.empty;
-      });
+      return models.size > 0;
     }
 
     function flowRuleModels(rule, models) {
@@ -3775,6 +3772,15 @@
       if (typeof right === "number") return Number(left) === right;
       if (typeof right === "boolean") return left === right;
       return String(left) === String(right);
+    }
+
+    function flowInputValues(questions, inputs, record) {
+      return (questions || []).map((question, index) => {
+        const field = String((inputs || [])[index] || "");
+        const match = field.match(/^([A-Za-z]+)\.([A-Za-z0-9_]+)$/);
+        if (!match) return question;
+        return `${question} = ${formatFlowValue(flowAttribute(record, match[1], match[2]))}`;
+      });
     }
 
     function flowDecisionValues(decisions, record) {
@@ -5980,7 +5986,23 @@
     }
 
     function flowQuestionLines(node) {
-      return (node.questions || []).flatMap((question) => wrapLabel(String(question), 32));
+      return (node.questions || []).flatMap((question) => questionWithValue(String(question)));
+    }
+
+    function questionWithValue(text) {
+      const match = text.match(/^(.*) = ([^=]*)$/);
+      if (!match) return wrapLabel(text, 32);
+      const question = wrapLabel(match[1], 32);
+      const value = `= ${match[2]}`;
+      const last = question[question.length - 1] || "";
+      if (question.length < 4 && `${last} ${value}`.trim().length <= 32) {
+        question[question.length - 1] = `${last} ${value}`.trim();
+        return question;
+      }
+      const kept = question.slice(0, 3);
+      if (question.length > 3) kept[2] = kept[2].replace(/…?$/, "…");
+      kept.push(value.length > 32 ? `${value.slice(0, 31)}…` : value);
+      return kept;
     }
 
     function flowDecisionLines(node) {

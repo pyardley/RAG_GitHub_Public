@@ -234,7 +234,7 @@ def paper_chart(root: Path) -> dict | None:
     _route(list(nodes.values()), edges)
     return seal_chart({
         "title": "Process a paper application",
-        "note": "Staff enter a paper application. An arrow is a redirect in that step's controller. A box lists the questions asked on that page. A decision box names the model and the attributes that choose the next step.",
+        "note": "Staff enter a paper application. An arrow is a redirect in that step's controller. A box lists the questions asked on that page. With an attributes file loaded, each question shows the value it sets, and a decision box shows the values that choose the next step.",
         "nodes": list(nodes.values()),
         "edges": edges,
     }, order)
@@ -658,7 +658,8 @@ def _discretion_rule(facts: dict, *, after_fee: bool) -> dict | None:
     discretion = {"neq": ["Detail", "discretion_applied", False]}
     if not after_fee or facts["fee"] is None:
         return discretion
-    return {"all": [{"present": ["Detail", "fee"]}, {"not": _fee_rule(facts)}, discretion]}
+    # A fee the file leaves out is nil, and nil is not at the threshold.
+    return {"all": [{"not": _fee_rule(facts)}, discretion]}
 
 
 def _savings_within_rule(facts: dict) -> dict | None:
@@ -1323,11 +1324,22 @@ def _line_number(text: str, needles: list[str]) -> int:
 
 
 def _attach_questions(root: Path, node: dict, controller: str) -> None:
-    questions = page_questions(root, controller)
-    if not questions:
+    fields = page_fields(root, controller)
+    if not fields:
         return
-    node["questions"] = questions
-    node["detail"] = f"{node['detail']}\n" + "\n".join(questions)
+    node["questions"] = [text for text, _attribute in fields]
+    node["detail"] = f"{node['detail']}\n" + "\n".join(node["questions"])
+    source = _read(root / controller) if controller.endswith("_controller.rb") else ""
+    model = _model_name(_form_association(source)) if source else ""
+    if not model:
+        return
+    form_text = _form_class_source(root, source)
+    inputs = []
+    for _text, attribute in fields:
+        stored = _stored_attribute(form_text, attribute)
+        inputs.append(f"{model}.{stored}" if stored else "")
+    if any(inputs):
+        node["inputs"] = inputs
 
 
 def page_questions(root: Path, controller: str) -> list[str]:
@@ -1337,6 +1349,11 @@ def page_questions(root: Path, controller: str) -> list[str]:
     date are not, and neither is a question shown only when a condition is false.
     The wording comes from the form's locale, or from the legend text itself.
     """
+    return [text for text, _attribute in page_fields(root, controller)]
+
+
+def page_fields(root: Path, controller: str) -> list[tuple[str, str]]:
+    """Each visible question and the attribute its control writes."""
     if not controller.endswith("_controller.rb"):
         return []
     source = _read(root / controller)
@@ -1354,6 +1371,9 @@ def _controller_view(root: Path, controller: str) -> Path | None:
         path = folder / name
         if path.is_file():
             return path
+    pages = [path for path in sorted(folder.glob("*.html.slim")) if not path.name.startswith("_")]
+    if len(pages) == 1:
+        return pages[0]
     return None
 
 
@@ -1408,12 +1428,12 @@ def _yaml_attributes(text: str, scope: str) -> dict[str, str]:
     return labels
 
 
-def _questions_in_view(view: Path, labels: dict[str, str], seen: set[Path]) -> list[str]:
+def _questions_in_view(view: Path, labels: dict[str, str], seen: set[Path]) -> list[tuple[str, str]]:
     if view in seen or not view.is_file():
         return []
     seen.add(view)
     lines = _read(view).splitlines()
-    questions: list[str] = []
+    questions: list[tuple[str, str]] = []
     skipped: list[tuple[int, bool]] = []
 
     def skipping() -> bool:
@@ -1436,20 +1456,29 @@ def _questions_in_view(view: Path, labels: dict[str, str], seen: set[Path]) -> l
             continue
         partial = _rendered_partial(view, stripped)
         if partial is not None:
-            for question in _questions_in_view(partial, labels, seen):
-                _add_question(questions, question)
+            for question, attribute in _questions_in_view(partial, labels, seen):
+                _add_question(questions, question, attribute)
             continue
+        block = _block(lines, index, indent)
         legend = re.match(r"^legend\.govuk-fieldset__legend(?:\s+(\S.*))?$", stripped)
         if legend:
             text = (legend.group(1) or "").strip()
             if text.startswith("="):
                 text = ""
-            _add_question(questions, text or _translated(_block(lines, index, indent), labels, ""))
+            _add_question(
+                questions,
+                text or _translated(block, labels, ""),
+                _legend_attribute(lines, index),
+            )
             continue
         label = re.search(r"=\s*f\.label\s+:(\w+)", stripped)
-        if not label or _skipped_label(label.group(1), stripped):
+        if not label or _skipped_label(label.group(1), stripped) or _option_label(block):
             continue
-        _add_question(questions, _translated(_block(lines, index, indent), labels, label.group(1)))
+        _add_question(
+            questions,
+            _translated(block, labels, label.group(1)),
+            _control_attribute(lines, index, indent, label.group(1)),
+        )
     return questions
 
 
@@ -1463,6 +1492,15 @@ def _opens_else(line: str) -> bool:
 
 def _opens_if(line: str) -> bool:
     return bool(re.match(r"^-\s*if\b", line)) and not _opens_skip(line)
+
+
+def _option_label(block: list[str]) -> bool:
+    """A yes or no answer beside a radio, not the question itself."""
+    for line in block:
+        match = re.search(r"""\bt\(\s*['"]([A-Za-z0-9_]+)['"]""", line)
+        if match and (match.group(1).endswith(("_true", "_false", "_html")) or "_html" in match.group(1)):
+            return True
+    return False
 
 
 def _skipped_label(name: str, line: str) -> bool:
@@ -1485,7 +1523,7 @@ def _block(lines: list[str], index: int, indent: int) -> list[str]:
 
 def _translated(block: list[str], labels: dict[str, str], attribute: str) -> str:
     for line in block:
-        match = re.search(r"""=\s*t\(\s*['"]([A-Za-z0-9_]+)['"]""", line)
+        match = re.search(r"""\bt\(\s*['"]([A-Za-z0-9_]+)['"]""", line)
         if not match or match.group(1).endswith("_hint"):
             continue
         return labels.get(match.group(1)) or labels.get(attribute, "")
@@ -1509,10 +1547,96 @@ def _rendered_partial(view: Path, line: str) -> Path | None:
     return path if path.is_file() else None
 
 
-def _add_question(questions: list[str], text: str) -> None:
+def _add_question(questions: list[tuple[str, str]], text: str, attribute: str = "") -> None:
     cleaned = " ".join(text.split())
-    if cleaned and cleaned not in questions:
-        questions.append(cleaned)
+    if cleaned and all(existing != cleaned for existing, _attribute in questions):
+        questions.append((cleaned, attribute))
+
+
+def _legend_attribute(lines: list[str], index: int) -> str:
+    """The field a fieldset legend asks for, from its translation or its controls.
+
+    The radios often sit at the same indent as the legend, so the search continues
+    past the legend line until the next question.
+    """
+    indent = len(lines[index]) - len(lines[index].lstrip(" "))
+    control = _control_attribute(lines, index, indent, "")
+    if control:
+        return control
+    for line in _block(lines, index, indent):
+        match = re.search(r"""\bt\(\s*['"]([A-Za-z0-9_]+)['"]""", line)
+        if not match:
+            continue
+        key = match.group(1)
+        if key.endswith(("_hint", "_html")) or re.search(r"_(?:true|false)$", key):
+            continue
+        if key.startswith(("day_", "month_", "year_")):
+            continue
+        return key
+    return ""
+
+
+def _control_attribute(lines: list[str], index: int, indent: int, label_attr: str) -> str:
+    """Attribute the radios or field after a label write.
+
+    A savings question labels one attribute and stores the answer on another,
+    such as a threshold explanation whose radios are ``choice``.
+    """
+    found: list[str] = []
+    for line in lines[index + 1:]:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("/"):
+            continue
+        current = len(line) - len(line.lstrip(" "))
+        if indent >= 0 and current < indent:
+            break
+        if re.match(r"legend\b", stripped) or stripped.startswith("h1"):
+            break
+        label = re.search(r"=\s*f\.label\s+:(\w+)", stripped)
+        if label and not _skipped_label(label.group(1), stripped) and label.group(1) != label_attr:
+            break
+        match = re.search(
+            r"=\s*f\.(?:radio_button|check_box|text_field|text_area|number_field)\s+:(\w+)",
+            stripped,
+        )
+        if match and not _skipped_label(match.group(1), stripped):
+            if match.group(1) not in found:
+                found.append(match.group(1))
+            continue
+        if indent >= 0 and current <= indent and found:
+            break
+    if len(found) == 1:
+        return found[0]
+    return label_attr
+
+
+def _form_class_source(root: Path, source: str) -> str:
+    match = re.search(r"@form\s*=\s*((?:[A-Z]\w*::)+[A-Z]\w*)\.new", source)
+    if not match:
+        return ""
+    parts = [
+        re.sub(r"(?<!^)(?=[A-Z])", "_", piece).lower()
+        for piece in match.group(1).split("::")
+    ]
+    return _read(root / "app" / "models" / Path(*parts).with_suffix(".rb"))
+
+
+def _stored_attribute(form_text: str, attribute: str) -> str:
+    """Column a form field is saved as, when the form renames it."""
+    if not attribute:
+        return ""
+    body = _method(form_text, "fields_to_update")
+    pairs = re.findall(r"\b([a-z_][a-z0-9_]*):\s*([a-z_][a-z0-9_]*)\b", body)
+    for stored, field in pairs:
+        if field == attribute and stored != attribute:
+            return stored
+    stored_names = {stored for stored, _field in pairs}
+    if attribute in stored_names:
+        return attribute
+    prefixes = [stored for stored in stored_names if attribute.startswith(f"{stored}_")]
+    if prefixes:
+        return max(prefixes, key=len)
+    return attribute
 
 
 def _yaml_scalar(raw: str) -> str:
