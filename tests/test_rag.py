@@ -3593,6 +3593,10 @@ class FlowTest(unittest.TestCase):
         self.assertIn(("details", "summary", "No discretion"), edges)
         self.assertIn(("savings", "declaration", "Savings over the limit"), edges)
         self.assertIn(("benefits", "dependents", "Not on benefits"), edges)
+        self.assertIn(("evidence", "declaration", "UCD scheme"), edges)
+        self.assertIn(("evidence", "summary", "Older scheme"), edges)
+        benefit_evidence = next(node for node in paper["nodes"] if node["id"] == "evidence")
+        self.assertEqual(benefit_evidence["decisions"], ["Detail.calculation_scheme"])
         self.assertIn(("summary", "confirmation", "Processed"), edges)
         personal = next(node for node in paper["nodes"] if node["id"] == "personal")
         approve = next(node for node in paper["nodes"] if node["id"] == "approve")
@@ -4129,7 +4133,14 @@ def _write_staff_checkout(root: Path) -> None:
         "    application_declaration_path(application)\n"
         "    application_benefit_override_paper_evidence_path(application)\n  end\nend\n"
     ))
-    _write(root, "app/controllers/benefit_overrides_controller.rb", "class BenefitOverrides\n  def paper_evidence\n  end\nend\n")
+    _write(root, "app/controllers/benefit_overrides_controller.rb", (
+        "class BenefitOverrides\n  def paper_evidence\n  end\n"
+        "  def next_page_to_go\n    if ucd_changes_apply?(application)\n"
+        "      application_declaration_path(application)\n    else\n"
+        "      application_summary_path(application)\n    end\n  end\n"
+        "  def ucd_changes_apply?(application)\n"
+        "    application.detail.calculation_scheme == 'q4_23'\n  end\nend\n"
+    ))
     _write(root, "app/controllers/applications/process/dependents_controller.rb", (
         "class Dependents\n  def index\n  end\n  def path_to_next_page\n"
         "    application_income_kind_applicants_path(application)\n"

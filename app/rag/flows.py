@@ -205,6 +205,9 @@ def paper_chart(root: Path) -> dict | None:
     _when(edges, nodes, texts.get("benefits", ""), "application_dependents_path", "benefits", "dependents", "Not on benefits", {"eq": ["Application", "benefits", False]})
     _when(edges, nodes, texts.get("benefits", ""), "application_benefit_override_paper_evidence_path", "benefits", "evidence", "Needs evidence", _evidence_rule(facts))
     _when(edges, nodes, texts.get("benefits", ""), "application_declaration_path", "benefits", "declaration", "Benefit confirmed", {"else": True})
+    # Paper evidence is one page. Saving it returns to the paper journey.
+    _when(edges, nodes, texts.get("evidence", ""), "application_declaration_path", "evidence", "declaration", "UCD scheme", _scheme_rule(facts))
+    _when(edges, nodes, texts.get("evidence", ""), "application_summary_path", "evidence", "summary", "Older scheme", {"else": True} if facts["scheme"] else None)
     _when(edges, nodes, texts.get("dependents", ""), "application_income_kind_applicants_path", "dependents", "income_kind", "UCD scheme", _scheme_rule(facts))
     _when(edges, nodes, texts.get("dependents", ""), "application_summary_path", "dependents", "summary", "Older scheme", {"else": True} if facts["scheme"] else None)
     _when(edges, nodes, texts.get("income_kind", ""), "application_income_kind_partners_path", "income_kind", "partner_income", "Married", {"eq": ["Applicant", "married", True]})

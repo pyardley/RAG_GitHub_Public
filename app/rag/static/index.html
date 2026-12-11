@@ -6134,7 +6134,7 @@
         if (checkPresent && flowAttribute(record, "BenefitCheck", "dwp_result") === "Yes") return "Passed";
         const evidence = record.models.BenefitOverride;
         if (flowAttribute(record, "Application", "application_type") === "benefit" && evidence && !evidence.empty) {
-          return flowAttribute(record, "BenefitOverride", "correct") === true ? "Passed" : "Failed";
+          return flowAttribute(record, "BenefitOverride", "correct") === true ? "Passed (paper evidence checked)" : "Failed";
         }
         return checkPresent ? "Failed" : "";
       }
