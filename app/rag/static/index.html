@@ -460,6 +460,8 @@
     .flow-node text { font: 12px/1.25 "Segoe UI", "Helvetica Neue", sans-serif; fill: var(--ink); }
     .flow-node text.flow-question { font-size: 11px; fill: #5c564c; }
     .flow-node text.flow-decision { font-size: 11px; fill: #1f4d3a; }
+    .flow-node.end text.flow-question,
+    .flow-node.end text.flow-decision { fill: var(--accent-ink); }
     .flow-edge { fill: none; stroke: var(--muted); stroke-width: 1.4; }
     .flow-label { cursor: pointer; }
     .flow-label text {
@@ -4092,15 +4094,17 @@
       const marginY = 16;
       const nodes = (chart.nodes || []).map((node) => {
         const lines = wrapLabel(node.label, 27);
+        const outcomeLines = flowOutcomeLines(node);
         const questionLines = flowQuestionLines(node);
         const decisionLines = flowDecisionLines(node);
         return {
           ...node,
           lines,
+          outcomeLines,
           questionLines,
           decisionLines,
           column: node.column || 0,
-          height: flowNodeHeight(lines, questionLines, decisionLines, lineHeight, padY)
+          height: flowNodeHeight(lines, outcomeLines, questionLines, decisionLines, lineHeight, padY)
         };
       });
       const svg = document.createElementNS(svgNs, "svg");
@@ -4987,15 +4991,17 @@
       const padY = 10;
       return (chart.nodes || []).map((node) => {
         const lines = wrapLabel(node.label || node.id || "", 27);
+        const outcomeLines = flowOutcomeLines(node);
         const questionLines = flowQuestionLines(node);
         const decisionLines = flowDecisionLines(node);
         return {
           ...node,
           lines,
+          outcomeLines,
           questionLines,
           decisionLines,
           width: nodeWidth,
-          height: flowNodeHeight(lines, questionLines, decisionLines, lineHeight, padY)
+          height: flowNodeHeight(lines, outcomeLines, questionLines, decisionLines, lineHeight, padY)
         };
       });
     }
@@ -5933,7 +5939,10 @@
       const visited = node.visited ? " A feature names this step." : "";
       const asked = (node.questions || []).length ? ` Questions: ${(node.questions || []).join(", ")}.` : "";
       const decided = (node.decisions || []).length ? ` Decision: ${(node.decisions || []).join(", ")}.` : "";
-      link.setAttribute("aria-label", `${node.label}.${asked}${decided} ${node.path || ""}.${visited}`);
+      const outcome = (node.outcomeLines || []).length
+        ? ` Outcome: ${(node.outcomeLines || []).map((line) => line.text).join(" ")}.`
+        : "";
+      link.setAttribute("aria-label", `${node.label}.${asked}${decided}${outcome} ${node.path || ""}.${visited}`);
       link.dataset.name = node.label || "";
       link.dataset.path = node.path || node.id || "";
       link.dataset.code = node.url || "";
@@ -5965,11 +5974,20 @@
         text.textContent = line;
         link.append(text);
       });
+      const outcomeBlock = (node.outcomeLines || []).length ? 6 + node.outcomeLines.length * 13 : 0;
+      (node.outcomeLines || []).forEach((line, index) => {
+        const text = document.createElementNS(svgNs, "text");
+        text.setAttribute("class", line.role === "field" ? "flow-decision" : "flow-question");
+        text.setAttribute("x", String(node.x + 12));
+        text.setAttribute("y", String(node.y + padY + 12 + node.lines.length * lineHeight + 6 + index * 13));
+        text.textContent = line.text;
+        link.append(text);
+      });
       (node.questionLines || []).forEach((line, index) => {
         const text = document.createElementNS(svgNs, "text");
         text.setAttribute("class", "flow-question");
         text.setAttribute("x", String(node.x + 12));
-        text.setAttribute("y", String(node.y + padY + 12 + node.lines.length * lineHeight + 6 + index * 13));
+        text.setAttribute("y", String(node.y + padY + 12 + node.lines.length * lineHeight + outcomeBlock + 6 + index * 13));
         text.textContent = line;
         link.append(text);
       });
@@ -5978,7 +5996,7 @@
         const text = document.createElementNS(svgNs, "text");
         text.setAttribute("class", "flow-decision");
         text.setAttribute("x", String(node.x + 12));
-        text.setAttribute("y", String(node.y + padY + 12 + node.lines.length * lineHeight + questionBlock + 6 + index * 13));
+        text.setAttribute("y", String(node.y + padY + 12 + node.lines.length * lineHeight + outcomeBlock + questionBlock + 6 + index * 13));
         text.textContent = line;
         link.append(text);
       });
@@ -6009,9 +6027,131 @@
       return (node.decisions || []).flatMap((line) => wrapLabel(String(line), 34));
     }
 
-    function flowNodeHeight(titleLines, questionLines, decisionLines, lineHeight, padY) {
+    function flowOutcomeLines(node) {
+      const outcomes = node.outcomes;
+      if (!outcomes) return [];
+      const lines = [];
+      const push = (text, role) => {
+        for (const line of wrapLabel(text, role === "field" ? 34 : 32)) lines.push({ text: line, role });
+      };
+      const record = flowRecord;
+      if (!record) {
+        for (const heading of outcomes.headings || []) push(heading.text, "text");
+        for (const field of outcomeFields(outcomes.headings)) push(field, "field");
+        for (const result of outcomes.results || []) {
+          const suffix = result.kind === "discretion" ? "" : " Passed/Failed";
+          push(`${result.label}${suffix}`, "text");
+          for (const field of result.attributes || []) push(field, "field");
+        }
+        return lines;
+      }
+      const heading = (outcomes.headings || []).find((item) => evalFlowRule(item.rule, record));
+      if (heading) {
+        push(flowOutcomeAmount(heading, record), "text");
+        for (const field of heading.attributes || []) push(flowFieldValue(field, record), "field");
+      }
+      for (const result of outcomes.results || []) {
+        const status = flowResultStatus(result.kind, record);
+        if (!status) continue;
+        push(`${result.label} ${status}`, "text");
+        for (const field of result.attributes || []) push(flowFieldValue(field, record), "field");
+      }
+      return lines;
+    }
+
+    function outcomeFields(headings) {
+      const seen = new Set();
+      const fields = [];
+      for (const heading of headings || []) {
+        for (const field of heading.attributes || []) {
+          if (seen.has(field)) continue;
+          seen.add(field);
+          fields.push(field);
+        }
+      }
+      return fields;
+    }
+
+    function flowFieldValue(field, record) {
+      const match = String(field).match(/^([A-Za-z]+)\.([A-Za-z0-9_]+)$/);
+      if (match) return `${field} = ${formatFlowValue(flowAttribute(record, match[1], match[2]))}`;
+      const entry = record.models[field];
+      if (!entry || entry.empty) return `${field} = nil`;
+      return `${field} present`;
+    }
+
+    function flowOutcomeAmount(heading, record) {
+      const text = heading.text || "";
+      if (!heading.amount) return text;
+      const amount = heading.amount === "refund" ? flowRefundAmount(record) : flowPayAmount(record);
+      if (amount == null || Number.isNaN(amount)) return text;
+      const shown = Number.isInteger(amount) ? String(amount) : String(amount);
+      return text.replace("£n", `£${shown}`);
+    }
+
+    function flowPayAmount(record) {
+      const evidence = record.models.EvidenceCheck;
+      if (evidence && !evidence.empty && flowAttribute(record, "EvidenceCheck", "amount_to_pay") != null) {
+        return flowNumber(flowAttribute(record, "EvidenceCheck", "amount_to_pay"));
+      }
+      return flowNumber(flowAttribute(record, "Application", "amount_to_pay"));
+    }
+
+    function flowRefundAmount(record) {
+      const fee = flowNumber(flowAttribute(record, "Detail", "fee"));
+      const pay = flowPayAmount(record);
+      if (fee == null || pay == null) return null;
+      return fee - pay;
+    }
+
+    function flowNumber(value) {
+      if (value == null || value === "") return null;
+      const number = Number(String(value).replace(/,/g, ""));
+      return Number.isNaN(number) ? null : number;
+    }
+
+    function flowResultStatus(kind, record) {
+      const override = record.models.DecisionOverride;
+      const overridden = Boolean(override && !override.empty);
+      if (kind === "discretion") {
+        const value = flowAttribute(record, "Detail", "discretion_applied");
+        if (value == null) return "";
+        if (overridden) return "Passed";
+        return value === true ? "Passed" : "Failed";
+      }
+      if (kind === "savings") {
+        const passed = flowAttribute(record, "Saving", "passed");
+        if (passed == null) return "";
+        if (flowAttribute(record, "Detail", "discretion_applied") === false) return "";
+        if (overridden && passed === false) return "Passed";
+        return passed === true ? "Passed" : "Failed";
+      }
+      if (kind === "benefits") {
+        if (flowAttribute(record, "Application", "benefits") !== true) return "";
+        if (overridden) return "Passed";
+        const check = record.models.BenefitCheck;
+        const checkPresent = Boolean(check && !check.empty);
+        if (checkPresent && flowAttribute(record, "BenefitCheck", "dwp_result") === "Yes") return "Passed";
+        const evidence = record.models.BenefitOverride;
+        if (flowAttribute(record, "Application", "application_type") === "benefit" && evidence && !evidence.empty) {
+          return flowAttribute(record, "BenefitOverride", "correct") === true ? "Passed" : "Failed";
+        }
+        return checkPresent ? "Failed" : "";
+      }
+      if (kind === "income") {
+        if (flowAttribute(record, "Application", "application_type") !== "income") return "";
+        const state = flowAttribute(record, "Application", "state");
+        if (state === "waiting_for_evidence") return "Waiting for evidence";
+        if (state === "waiting_for_part_payment") return "Waiting for part-payment";
+        const outcome = flowAttribute(record, "Application", "outcome");
+        return outcome === "full" || outcome === "part" ? "Passed" : "Failed";
+      }
+      return "";
+    }
+
+    function flowNodeHeight(titleLines, outcomeLines, questionLines, decisionLines, lineHeight, padY) {
       const extra = (lines) => lines.length ? 6 + lines.length * 13 : 0;
-      return Math.max(44, titleLines.length * lineHeight + extra(questionLines) + extra(decisionLines) + padY * 2);
+      return Math.max(44, titleLines.length * lineHeight + extra(outcomeLines) + extra(questionLines) + extra(decisionLines) + padY * 2);
     }
 
     function renderDiagram(diagram) {

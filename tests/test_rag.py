@@ -3627,6 +3627,22 @@ class FlowTest(unittest.TestCase):
             "Applicant.ho_number",
             "Applicant.married",
         ])
+        confirmation = next(node for node in paper["nodes"] if node["id"] == "confirmation")
+        headings = [item["text"] for item in confirmation["outcomes"]["headings"]]
+        self.assertIn("Not eligible for help with fees", headings)
+        self.assertIn("The amount to be refunded should be £n", headings)
+        self.assertEqual(
+            [(item["label"], item["kind"], item["attributes"]) for item in confirmation["outcomes"]["results"]],
+            [
+                ("Delivery Manager Discretion", "discretion", ["Detail.discretion_applied"]),
+                ("Savings and investments", "savings", ["Saving.passed", "Detail.discretion_applied"]),
+                ("Benefits", "benefits", [
+                    "Application.benefits", "Application.application_type",
+                    "BenefitCheck.dwp_result", "BenefitOverride.correct",
+                ]),
+                ("Income", "income", ["Application.application_type", "Application.outcome"]),
+            ],
+        )
         evidence = next(chart for chart in charts if chart["title"] == "Check evidence")
         evidence_edges = {(edge["from"], edge["to"], edge["label"]) for edge in evidence["edges"]}
         self.assertIn(("accuracy", "income", "Details match"), evidence_edges)
@@ -4072,6 +4088,18 @@ def _write_staff_checkout(root: Path) -> None:
         "        day_date_of_birth: 'Day'\n"
         "        ni_number: 'National Insurance number'\n"
         "        ho_number: Home Office reference number\n"
+        "      views/confirmation/result:\n"
+        "        discretion_applied?: Delivery Manager Discretion\n"
+        "        savings_passed?: Savings and investments\n"
+        "        benefits_passed?: Benefits\n"
+        "        income_passed?: Income\n"
+        "  remissions:\n"
+        "    part_refund_html: 'The amount to be refunded should be %{amount_to_pay}'\n"
+        "    none_html: '✗ &nbsp; Not eligible for help with fees'\n"
+        "    full_html: '✓ Eligible for help with fees'\n"
+        "    part_html: 'The applicant must pay %{amount_to_pay} towards the fee'\n"
+        "    granted_html: '✓ Granted help with fees'\n"
+        "    callout_html: 'Evidence of income needs to be checked'\n"
     ))
     _write(root, "app/controllers/applications/process/partner_informations_controller.rb", (
         "class Partner\n  def index\n  end\n  def create\n    redirect_to application_details_path(application)\n  end\nend\n"
@@ -4116,6 +4144,14 @@ def _write_staff_checkout(root: Path) -> None:
         "class Summary\n  def index\n  end\n  def create\n    application_confirmation_path(application.id, 'paper')\n  end\nend\n"
     ))
     _write(root, "app/controllers/applications/process/confirmation_controller.rb", "class Confirmation\n  def index\n  end\nend\n")
+    _write(root, "app/views/applications/process/confirmation/index.html.slim", (
+        "h1 Application complete\n"
+        "- if @application.detail.refund? && @application.outcome.eql?('part')\n"
+        "  h2 = t('remissions.part_refund_html', amount_to_pay: amount_to_refund)\n"
+        "- else\n"
+        "  h2 = t(\"remissions.#{@confirm.result}_html\")\n"
+        "= build_section 'Result', @confirm, @confirm.all_fields\n"
+    ))
     _write(root, "app/controllers/evidence_controller.rb", (
         "class EvidenceController\n  def accuracy\n  end\n  def income\n  end\n  def result\n  end\n"
         "  def summary\n  end\n  def confirmation\n  end\n"

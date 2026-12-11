@@ -225,6 +225,8 @@ def paper_chart(root: Path) -> dict | None:
         nodes["confirmation"]["kind"] = "end"
     _mark_choices(nodes, edges)
     _attach_decisions(root, nodes, edges)
+    if "confirmation" in nodes:
+        _attach_confirmation_outcomes(root, nodes["confirmation"])
     order = [
         "start", "fee_status", "personal", "partner", "details", "approve", "savings",
         "benefits", "evidence", "dependents", "income_kind", "partner_income", "incomes",
@@ -234,7 +236,7 @@ def paper_chart(root: Path) -> dict | None:
     _route(list(nodes.values()), edges)
     return seal_chart({
         "title": "Process a paper application",
-        "note": "Staff enter a paper application. An arrow is a redirect in that step's controller. A box lists the questions asked on that page. With an attributes file loaded, each question shows the value it sets, and a decision box shows the values that choose the next step.",
+        "note": "Staff enter a paper application. An arrow is a redirect in that step's controller. A box lists the questions asked on that page. With an attributes file loaded, each question shows the value it sets, and a decision box shows the values that choose the next step. The last box shows the result text and the attributes that choose it.",
         "nodes": list(nodes.values()),
         "edges": edges,
     }, order)
@@ -1323,6 +1325,114 @@ def _line_number(text: str, needles: list[str]) -> int:
     return 1
 
 
+def _attach_confirmation_outcomes(root: Path, node: dict) -> None:
+    """Result heading and optional result rows on the completed-application page."""
+    view = _read(root / "app/views/applications/process/confirmation/index.html.slim")
+    if "part_refund" not in view or "build_section" not in view:
+        return
+    labels = _attribute_labels(root, "views/confirmation/result")
+    refund = {"all": [{"eq": ["Detail", "refund", True]}, {"eq": ["Application", "outcome", "part"]}]}
+    node["outcomes"] = {
+        "headings": [
+            {
+                "text": _remission_text(root, "part_refund_html", "The amount to be refunded should be £n"),
+                "rule": refund,
+                "amount": "refund",
+                "attributes": ["Detail.refund", "Application.outcome", "Detail.fee", "Application.amount_to_pay"],
+            },
+            {
+                "text": _remission_text(root, "granted_html", "Granted help with fees"),
+                "rule": {"not": {"blank": ["DecisionOverride"]}},
+                "attributes": ["DecisionOverride"],
+            },
+            {
+                "text": _remission_text(root, "callout_html", "Evidence of income needs to be checked"),
+                "rule": {"eq": ["Application", "state", "waiting_for_evidence"]},
+                "attributes": ["Application.state"],
+            },
+            {
+                "text": _remission_text(root, "full_html", "Eligible for help with fees"),
+                "rule": {"eq": ["Application", "outcome", "full"]},
+                "attributes": ["Application.outcome", "Detail.refund"],
+            },
+            {
+                "text": _remission_text(root, "part_html", "The applicant must pay £n towards the fee"),
+                "rule": {"eq": ["Application", "outcome", "part"]},
+                "amount": "pay",
+                "attributes": ["Application.outcome", "Application.amount_to_pay", "Detail.refund"],
+            },
+            {
+                "text": _remission_text(root, "none_html", "Not eligible for help with fees"),
+                "rule": {"any": [
+                    {"eq": ["Application", "outcome", "none"]},
+                    {"eq": ["Application", "outcome", None]},
+                ]},
+                "attributes": ["Application.outcome", "Detail.refund"],
+            },
+        ],
+        "results": [
+            {
+                "label": labels.get("discretion_applied?", "Delivery Manager Discretion"),
+                "kind": "discretion",
+                "attributes": ["Detail.discretion_applied"],
+            },
+            {
+                "label": labels.get("savings_passed?", "Savings and investments"),
+                "kind": "savings",
+                "attributes": ["Saving.passed", "Detail.discretion_applied"],
+            },
+            {
+                "label": labels.get("benefits_passed?", "Benefits"),
+                "kind": "benefits",
+                "attributes": [
+                    "Application.benefits",
+                    "Application.application_type",
+                    "BenefitCheck.dwp_result",
+                    "BenefitOverride.correct",
+                ],
+            },
+            {
+                "label": labels.get("income_passed?", "Income"),
+                "kind": "income",
+                "attributes": ["Application.application_type", "Application.outcome"],
+            },
+        ],
+    }
+
+
+def _remission_text(root: Path, key: str, fallback: str) -> str:
+    text = _locale_value(root, "remissions", key) or fallback
+    text = re.sub(r"<[^>]+>", "", text)
+    text = text.replace("&nbsp;", " ").replace("✗", "").replace("✓", "")
+    text = re.sub(r"\s+", " ", text).strip()
+    return text.replace("%{amount_to_pay}", "£n")
+
+
+def _locale_value(root: Path, parent: str, key: str) -> str:
+    locale = root / "config" / "locales"
+    if not locale.is_dir():
+        return ""
+    for path in sorted(locale.rglob("*.yml")):
+        parent_indent = -1
+        for line in _read(path).splitlines():
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            stripped = line.strip()
+            if re.match(rf"{re.escape(parent)}:\s*$", stripped):
+                parent_indent = indent
+                continue
+            if parent_indent < 0:
+                continue
+            if indent <= parent_indent:
+                parent_indent = -1
+                continue
+            match = re.match(rf"{re.escape(key)}:\s*(.*?)\s*$", stripped)
+            if match and indent == parent_indent + 2:
+                return _yaml_scalar(match.group(1))
+    return ""
+
+
 def _attach_questions(root: Path, node: dict, controller: str) -> None:
     fields = page_fields(root, controller)
     if not fields:
@@ -1419,7 +1529,7 @@ def _yaml_attributes(text: str, scope: str) -> dict[str, str]:
         current = len(line) - len(line.lstrip(" "))
         if current <= indent:
             break
-        match = re.match(r"^(\s*)([A-Za-z0-9_]+):\s*(.*?)\s*$", line)
+        match = re.match(r"^(\s*)([A-Za-z0-9_]+(?:\?)?):\s*(.*?)\s*$", line)
         if not match or len(match.group(1)) != indent + 2:
             continue
         value = _yaml_scalar(match.group(3))
