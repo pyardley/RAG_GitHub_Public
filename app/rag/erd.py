@@ -503,10 +503,11 @@ end'''
 def rails_console(root: Path, name: str, reference: str) -> dict:
     """Ruby that loads one row and the models a foreign key links to it.
 
-    The script defines ``print_text``, ``print_text_rows``, ``print_md_vertical``, and
-    ``print_csv``, loads the row with ``find_by(reference:)``, and prints every variable as aligned text. A ``has_one`` or ``belongs_to`` is ``find_by``. A
-    ``has_many`` is ``where``, so the variable holds every linked row. A
-    ``has_many :through`` is left out.
+    The script defines the printers, loads the row with ``find_by(reference:)``,
+    and comments out the loop that prints every column. It then calls
+    ``print_text`` with the attributes a flow enters or uses to choose a step.
+    Application also includes reference. A ``has_one`` or ``belongs_to`` is
+    ``find_by``. A ``has_many`` is ``where``. A ``has_many :through`` is left out.
     """
     asked = " ".join((name or "").split())
     raw_reference = " ".join((reference or "").split())
@@ -564,8 +565,13 @@ def rails_console(root: Path, name: str, reference: str) -> dict:
             "then posted to the staff application, which stores the row. "
             f"Run this in the staff console to load {raw_reference}."
         )
+    loop = "\n".join(f"# {line}" for line in _print_calls(variables).splitlines())
+    prints = _flow_prints(root, lines)
+    parts = [_PRINT_MARKDOWN, "\n".join(lines), loop]
+    if prints:
+        parts.append(prints)
     return {
-        "code": "\n\n".join([_PRINT_MARKDOWN, "\n".join(lines), _print_calls(variables)]),
+        "code": "\n\n".join(parts),
         "note": note,
         "message": "",
         "table": start,
@@ -656,6 +662,30 @@ def _ruby_string(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def _flow_prints(root: Path, lines: list[str]) -> str:
+    """Printer calls for the columns a flow enters or uses to choose a step.
+
+    Application always includes reference. A loaded model that no flow writes
+    or reads is left out, because the commented loop already names it.
+    """
+    from rag.flows import flow_columns
+
+    fields = flow_columns(root)
+    prints = []
+    for line in lines:
+        match = re.match(r"^(\w+) = ([A-Z]\w*)\.(?:find_by|where)\(", line)
+        if not match:
+            continue
+        variable, class_name = match.group(1), match.group(2)
+        columns = list(fields.get(class_name, []))
+        if class_name == "Application":
+            columns = ["reference", *[name for name in columns if name != "reference"]]
+        elif not columns:
+            continue
+        prints.append(f'print_text("{variable}", {variable}, %w[{" ".join(columns)}])')
+    return "\n".join(prints)
+
+
 def _print_calls(variables: list[str]) -> str:
     """The closing call that prints every variable the script assigned."""
     rows: list[str] = []
@@ -689,7 +719,9 @@ def _rails_note(model: str, record_id: str, through: list[str]) -> str:
     parts = [
         f"Console code for {model} {record_id} and the models a foreign key links to it.",
         "find_by loads one row. where loads every row of a has_many.",
-        "print_text writes each variable as aligned text for a code block.",
+        "The loop that prints every column is commented out.",
+        "print_text is called for each loaded model with the attributes a flow enters or uses to choose a step.",
+        "Application also includes reference.",
         "Each printer prints every column unless a column list is passed, such as %w[id reference].",
         "format_md_value keeps each value to 25 characters.",
         "A decimal such as 0.16e5 is written as 16,000.",

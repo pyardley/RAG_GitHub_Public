@@ -62,6 +62,64 @@ def charts_for(root: Path, start: str | None = None) -> list[dict]:
     return charts
 
 
+_FIELD = re.compile(r"^([A-Z][A-Za-z0-9]*)\.([a-z_][A-Za-z0-9_]*)$")
+
+
+def flow_columns(root: Path) -> dict[str, list[str]]:
+    """Attributes a journey writes, or reads to choose a step, on every path of every chart.
+
+    The result is one list of column names per model. A column is kept when a
+    page stores it or a decision, an outcome, or a branch reads it. The order
+    is the order the charts first mention it.
+    """
+    found: dict[str, list[str]] = {}
+
+    def add(model: object, attribute: object) -> None:
+        name = str(model or "")
+        column = str(attribute or "")
+        if not name[:1].isupper() or not column or column in _SKIP_ATTRIBUTES:
+            return
+        columns = found.setdefault(name, [])
+        if column not in columns:
+            columns.append(column)
+
+    def add_field(text: object) -> None:
+        match = _FIELD.match(str(text or ""))
+        if match:
+            add(match.group(1), match.group(2))
+
+    def add_rule(rule: object) -> None:
+        if not isinstance(rule, dict) or rule.get("else"):
+            return
+        for key in ("all", "any"):
+            for item in rule.get(key) or []:
+                add_rule(item)
+        if isinstance(rule.get("not"), dict):
+            add_rule(rule["not"])
+        for key in ("eq", "neq", "cmp", "present", "in"):
+            parts = rule.get(key)
+            if isinstance(parts, list) and len(parts) >= 2:
+                add(parts[0], parts[1])
+        blank = rule.get("blank")
+        if isinstance(blank, list) and len(blank) >= 2:
+            add(blank[0], blank[1])
+
+    for chart in charts_for(root):
+        for node in chart.get("nodes") or []:
+            for field in node.get("inputs") or []:
+                add_field(field)
+            for field in node.get("decisions") or []:
+                add_field(field)
+            outcomes = node.get("outcomes") or {}
+            for group in ("headings", "results"):
+                for item in outcomes.get(group) or []:
+                    for field in item.get("attributes") or []:
+                        add_field(field)
+        for edge in chart.get("edges") or []:
+            add_rule(edge.get("rule"))
+    return found
+
+
 def parse_navigation(source: str) -> list[str]:
     """Question symbols under the top-level ``navigation:`` key, in page order."""
     items: list[str] = []

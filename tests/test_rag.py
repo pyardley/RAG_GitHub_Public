@@ -39,7 +39,7 @@ from rag.follow import (
 )
 from rag.gitrepo import branch_list, default_branch_name
 from rag.journey import attach_step_definitions, branch_answers, diff_chart, journey_scopes, mark_visits
-from rag.flows import charts_for, count_crossings, parse_navigation, question_texts, seal_chart, spread_layout
+from rag.flows import charts_for, count_crossings, flow_columns, parse_navigation, question_texts, seal_chart, spread_layout
 from rag.features import behaviour_text, gherkin_lines, is_drafting_request, matched_step_texts, retrieve_features
 from rag.chunker import find_blocks
 from rag.history import HistoryError, file_history
@@ -5480,20 +5480,24 @@ class ErdTest(unittest.TestCase):
         self.assertIn(r'format_md_value(val).gsub(/[\r\n]+/, " ")', script["code"])
         self.assertIn("col.ljust(width)", script["code"])
         self.assertTrue(script["code"].endswith("\n".join([
-            "%i[",
-            "  application applicants evidences feedbacks office_jurisdictions office",
-            "  completed_by deleted_by user",
-            "].each do |var_name|",
-            "  record = binding.local_variable_get(var_name)",
-            "  # To get md output to work, copy the text from the console into a text file,",
-            "  # then copy it again and paste it into a Jira comment so it formats automatically.",
-            "  # print_md_vertical(var_name, record)",
-            "  # print_csv(var_name, record)",
-            "  # print_text_rows(var_name, record)",
-            "  print_text(var_name, record)",
-            "end",
+            "# %i[",
+            "#   application applicants evidences feedbacks office_jurisdictions office",
+            "#   completed_by deleted_by user",
+            "# ].each do |var_name|",
+            "#   record = binding.local_variable_get(var_name)",
+            "#   # To get md output to work, copy the text from the console into a text file,",
+            "#   # then copy it again and paste it into a Jira comment so it formats automatically.",
+            "#   # print_md_vertical(var_name, record)",
+            "#   # print_csv(var_name, record)",
+            "#   # print_text_rows(var_name, record)",
+            "#   print_text(var_name, record)",
+            "# end",
+            "",
+            'print_text("application", application, %w[reference])',
         ])))
-        self.assertIn("print_text writes each variable as aligned text", script["note"])
+        self.assertNotIn("\n  print_text(var_name, record)\n", script["code"])
+        self.assertIn("The loop that prints every column is commented out", script["note"])
+        self.assertIn("Application also includes reference", script["note"])
         self.assertIn("format_md_value keeps each value to 25 characters", script["note"])
         self.assertIn("0.16e5 is written as 16,000", script["note"])
         self.assertIn("print_text_rows writes a header", script["note"])
@@ -5531,21 +5535,97 @@ class ErdTest(unittest.TestCase):
             script["code"],
         )
         self.assertTrue(script["code"].endswith("\n".join([
-            "%i[",
-            "  application evidence_check",
-            "].each do |var_name|",
-            "  record = binding.local_variable_get(var_name)",
-            "  # To get md output to work, copy the text from the console into a text file,",
-            "  # then copy it again and paste it into a Jira comment so it formats automatically.",
-            "  # print_md_vertical(var_name, record)",
-            "  # print_csv(var_name, record)",
-            "  # print_text_rows(var_name, record)",
-            "  print_text(var_name, record)",
-            "end",
+            "# %i[",
+            "#   application evidence_check",
+            "# ].each do |var_name|",
+            "#   record = binding.local_variable_get(var_name)",
+            "#   # To get md output to work, copy the text from the console into a text file,",
+            "#   # then copy it again and paste it into a Jira comment so it formats automatically.",
+            "#   # print_md_vertical(var_name, record)",
+            "#   # print_csv(var_name, record)",
+            "#   # print_text_rows(var_name, record)",
+            "#   print_text(var_name, record)",
+            "# end",
+            "",
+            'print_text("application", application, %w[reference])',
         ])))
+        self.assertNotIn('print_text("evidence_check"', script["code"])
         self.assertEqual(missing["code"], "")
         self.assertIn("Enter a reference", missing["message"])
         self.assertIn('reference: "say \\"hi\\""', quoted["code"])
+
+    def test_rails_console_prints_attributes_a_flow_enters_or_uses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_staff_checkout(root)
+            _write(root, "db/schema.rb", """
+              create_table "applications" do |t|
+                t.string "reference"
+                t.integer "office_id"
+                t.boolean "benefits"
+                t.string "outcome"
+                t.string "state"
+                t.string "application_type"
+                t.decimal "amount_to_pay"
+              end
+              create_table "details" do |t|
+                t.bigint "application_id"
+                t.decimal "fee"
+                t.boolean "discretion_applied"
+                t.boolean "refund"
+                t.string "calculation_scheme"
+              end
+              create_table "applicants" do |t|
+                t.bigint "application_id"
+                t.string "first_name"
+                t.string "last_name"
+                t.boolean "married"
+                t.string "ni_number"
+              end
+              create_table "benefit_checks" do |t|
+                t.bigint "application_id"
+                t.string "dwp_result"
+              end
+              create_table "offices" do |t|
+                t.string "name"
+              end
+            """)
+            _write(root, "app/models/application.rb", """
+              class Application < ApplicationRecord
+                has_one :detail
+                has_one :applicant
+                has_many :benefit_checks
+                belongs_to :office
+              end
+            """)
+            _write(root, "app/models/detail.rb", "class Detail < ApplicationRecord\n  belongs_to :application\nend\n")
+            _write(root, "app/models/applicant.rb", "class Applicant < ApplicationRecord\n  belongs_to :application\nend\n")
+            _write(root, "app/models/benefit_check.rb", "class BenefitCheck < ApplicationRecord\n  belongs_to :application\nend\n")
+            _write(root, "app/models/office.rb", "class Office < ApplicationRecord\nend\n")
+            columns = flow_columns(root)
+            script = rails_console(root, "Application", "PA26-000723")
+        self.assertIn("first_name", columns["Applicant"])
+        self.assertIn("married", columns["Applicant"])
+        self.assertIn("fee", columns["Detail"])
+        self.assertIn("discretion_applied", columns["Detail"])
+        self.assertIn("benefits", columns["Application"])
+        self.assertIn("outcome", columns["Application"])
+        self.assertIn("dwp_result", columns["BenefitCheck"])
+        self.assertNotIn("\n  print_text(var_name, record)\n", script["code"])
+        self.assertIn("office = Office.find_by(id: application.office_id)", script["code"])
+        application = _printed_columns(script["code"], "application")
+        detail = _printed_columns(script["code"], "detail")
+        applicant = _printed_columns(script["code"], "applicant")
+        checks = _printed_columns(script["code"], "benefit_checks")
+        self.assertEqual(application[0], "reference")
+        self.assertIn("benefits", application)
+        self.assertIn("outcome", application)
+        self.assertIn("fee", detail)
+        self.assertIn("refund", detail)
+        self.assertIn("first_name", applicant)
+        self.assertIn("ni_number", applicant)
+        self.assertIn("dwp_result", checks)
+        self.assertIsNone(_printed_columns(script["code"], "office"))
 
     def test_the_page_writes_the_rails_console(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -5576,6 +5656,14 @@ class ErdTest(unittest.TestCase):
         self.assertIn('application = Application.find_by(reference: "PA26-000723")', payload["code"])
         self.assertEqual(payload["reference"], "PA26-000723")
         self.assertIn("usage", payload)
+
+
+def _printed_columns(code: str, variable: str) -> list[str] | None:
+    prefix = f'print_text("{variable}", {variable}, %w['
+    for line in code.splitlines():
+        if line.startswith(prefix) and line.endswith("])"):
+            return line[len(prefix):-2].split()
+    return None
 
 
 def _audit_part(table, label, action, column, differs="", join=""):
