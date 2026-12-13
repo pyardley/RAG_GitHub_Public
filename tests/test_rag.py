@@ -5449,17 +5449,17 @@ class ErdTest(unittest.TestCase):
         self.assertEqual(script["message"], "")
         self.assertEqual(script["reference"], "PA26-000723")
         assignments = "\n".join([
-            'application = Application.find_by(reference: "PA26-000723")',
-            "applicants = Applicant.where(application_id: application.id)",
-            'evidences = Evidence.where(notable_id: application.id, notable_type: "Application")',
-            "feedbacks = Feedback.where(application_id: application.id)",
-            "office_jurisdictions = OfficeJurisdiction.where(application_id: application.id)",
-            "office = Office.find_by(id: application.office_id)",
-            "completed_by = User.find_by(id: application.completed_by_id)",
-            "deleted_by = User.find_by(id: application.deleted_by_id)",
-            "user = User.find_by(id: application.user_id)",
+            '  application = Application.find_by(reference: "PA26-000723")',
+            "  applicants = Applicant.where(application_id: application.id)",
+            '  evidences = Evidence.where(notable_id: application.id, notable_type: "Application")',
+            "  feedbacks = Feedback.where(application_id: application.id)",
+            "  office_jurisdictions = OfficeJurisdiction.where(application_id: application.id)",
+            "  office = Office.find_by(id: application.office_id)",
+            "  completed_by = User.find_by(id: application.completed_by_id)",
+            "  deleted_by = User.find_by(id: application.deleted_by_id)",
+            "  user = User.find_by(id: application.user_id)",
         ])
-        self.assertIn("\n\n" + assignments + "\n\n", script["code"])
+        self.assertIn(assignments + "\n\n", script["code"])
         self.assertTrue(script["code"].startswith("def format_md_value(val)\n"))
         self.assertIn("def print_md_vertical(name, data, columns = nil)\n", script["code"])
         self.assertIn("def print_csv(name, data, columns = nil)\n", script["code"])
@@ -5479,21 +5479,24 @@ class ErdTest(unittest.TestCase):
         self.assertIn("Each printer prints every column unless a column list is passed", script["note"])
         self.assertIn(r'format_md_value(val).gsub(/[\r\n]+/, " ")', script["code"])
         self.assertIn("col.ljust(width)", script["code"])
+        self.assertIn("ActiveRecord::Base.logger.silence do\n", script["code"])
+        self.assertIn("hides the SQL log", script["note"])
         self.assertTrue(script["code"].endswith("\n".join([
-            "# %i[",
-            "#   application applicants evidences feedbacks office_jurisdictions office",
-            "#   completed_by deleted_by user",
-            "# ].each do |var_name|",
-            "#   record = binding.local_variable_get(var_name)",
-            "#   # To get md output to work, copy the text from the console into a text file,",
-            "#   # then copy it again and paste it into a Jira comment so it formats automatically.",
-            "#   # print_md_vertical(var_name, record)",
-            "#   # print_csv(var_name, record)",
-            "#   # print_text_rows(var_name, record)",
-            "#   print_text(var_name, record)",
-            "# end",
+            "  # %i[",
+            "  #   application applicants evidences feedbacks office_jurisdictions office",
+            "  #   completed_by deleted_by user",
+            "  # ].each do |var_name|",
+            "  #   record = binding.local_variable_get(var_name)",
+            "  #   # To get md output to work, copy the text from the console into a text file,",
+            "  #   # then copy it again and paste it into a Jira comment so it formats automatically.",
+            "  #   # print_md_vertical(var_name, record)",
+            "  #   # print_csv(var_name, record)",
+            "  #   # print_text_rows(var_name, record)",
+            "  #   print_text(var_name, record)",
+            "  # end",
             "",
-            'print_text("application", application, %w[reference])',
+            '  print_text("application", application, %w[reference])',
+            "end",
         ])))
         self.assertNotIn("\n  print_text(var_name, record)\n", script["code"])
         self.assertIn("The loop that prints every column is commented out", script["note"])
@@ -5530,24 +5533,25 @@ class ErdTest(unittest.TestCase):
             missing = rails_console(root, "Application", "")
             quoted = rails_console(root, "Application", 'say "hi"')
         self.assertIn(
-            '\n\napplication = Application.find_by(reference: "PA26-000723")\n'
-            "evidence_check = EvidenceCheck.find_by(application_id: application.id)\n\n",
+            '  application = Application.find_by(reference: "PA26-000723")\n'
+            "  evidence_check = EvidenceCheck.find_by(application_id: application.id)\n\n",
             script["code"],
         )
         self.assertTrue(script["code"].endswith("\n".join([
-            "# %i[",
-            "#   application evidence_check",
-            "# ].each do |var_name|",
-            "#   record = binding.local_variable_get(var_name)",
-            "#   # To get md output to work, copy the text from the console into a text file,",
-            "#   # then copy it again and paste it into a Jira comment so it formats automatically.",
-            "#   # print_md_vertical(var_name, record)",
-            "#   # print_csv(var_name, record)",
-            "#   # print_text_rows(var_name, record)",
-            "#   print_text(var_name, record)",
-            "# end",
+            "  # %i[",
+            "  #   application evidence_check",
+            "  # ].each do |var_name|",
+            "  #   record = binding.local_variable_get(var_name)",
+            "  #   # To get md output to work, copy the text from the console into a text file,",
+            "  #   # then copy it again and paste it into a Jira comment so it formats automatically.",
+            "  #   # print_md_vertical(var_name, record)",
+            "  #   # print_csv(var_name, record)",
+            "  #   # print_text_rows(var_name, record)",
+            "  #   print_text(var_name, record)",
+            "  # end",
             "",
-            'print_text("application", application, %w[reference])',
+            '  print_text("application", application, %w[reference])',
+            "end",
         ])))
         self.assertNotIn('print_text("evidence_check"', script["code"])
         self.assertEqual(missing["code"], "")
@@ -5661,6 +5665,7 @@ class ErdTest(unittest.TestCase):
 def _printed_columns(code: str, variable: str) -> list[str] | None:
     prefix = f'print_text("{variable}", {variable}, %w['
     for line in code.splitlines():
+        line = line.strip()
         if line.startswith(prefix) and line.endswith("])"):
             return line[len(prefix):-2].split()
     return None

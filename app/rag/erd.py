@@ -567,9 +567,7 @@ def rails_console(root: Path, name: str, reference: str) -> dict:
         )
     loop = "\n".join(f"# {line}" for line in _print_calls(variables).splitlines())
     prints = _flow_prints(root, lines)
-    parts = [_PRINT_MARKDOWN, "\n".join(lines), loop]
-    if prints:
-        parts.append(prints)
+    parts = [_PRINT_MARKDOWN, _silence("\n\n".join(part for part in ("\n".join(lines), loop, prints) if part))]
     return {
         "code": "\n\n".join(parts),
         "note": note,
@@ -662,6 +660,17 @@ def _ruby_string(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def _silence(body: str) -> str:
+    """Run the loads and printers without writing each query into the console."""
+    indented = "\n".join(f"  {line}" if line else "" for line in body.splitlines())
+    return "\n".join([
+        "# The SQL log is hidden so it does not appear between the printed sections.",
+        "ActiveRecord::Base.logger.silence do",
+        indented,
+        "end",
+    ])
+
+
 def _flow_prints(root: Path, lines: list[str]) -> str:
     """Printer calls for the columns a flow enters or uses to choose a step.
 
@@ -720,6 +729,7 @@ def _rails_note(model: str, record_id: str, through: list[str]) -> str:
         f"Console code for {model} {record_id} and the models a foreign key links to it.",
         "find_by loads one row. where loads every row of a has_many.",
         "The loop that prints every column is commented out.",
+        "ActiveRecord::Base.logger.silence hides the SQL log so it does not appear between the printed sections.",
         "print_text is called for each loaded model with the attributes a flow enters or uses to choose a step.",
         "Application also includes reference.",
         "Each printer prints every column unless a column list is passed, such as %w[id reference].",
