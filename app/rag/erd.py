@@ -344,7 +344,7 @@ _PRINT_MARKDOWN = r'''def format_md_value(val)
   else
     val.inspect
   end
-  text.length > 25 ? text[0, 25] : text
+  text
 end
 
 def format_md_number(val)
@@ -504,10 +504,10 @@ def rails_console(root: Path, name: str, reference: str) -> dict:
     """Ruby that loads one row and the models a foreign key links to it.
 
     The script defines the printers, loads the row with ``find_by(reference:)``,
-    and comments out the loop that prints every column. It then calls
-    ``print_text`` with the attributes a flow enters or uses to choose a step.
-    Application also includes reference. A ``has_one`` or ``belongs_to`` is
-    ``find_by``. A ``has_many`` is ``where``. A ``has_many :through`` is left out.
+    prints a line of plus signs, then every loaded model. A line of equals
+    signs follows, then ``print_text`` for the attributes a flow enters or
+    uses to choose a step. Application also includes reference. A ``has_one`` or
+    ``belongs_to`` is ``find_by``. A ``has_many`` is ``where``. A ``has_many :through`` is left out.
     """
     asked = " ".join((name or "").split())
     raw_reference = " ".join((reference or "").split())
@@ -565,9 +565,11 @@ def rails_console(root: Path, name: str, reference: str) -> dict:
             "then posted to the staff application, which stores the row. "
             f"Run this in the staff console to load {raw_reference}."
         )
-    loop = "\n".join(f"# {line}" for line in _print_calls(variables).splitlines())
+    sections = ["\n".join(lines), 'puts "+" * 80', _print_calls(variables)]
     prints = _flow_prints(root, lines)
-    parts = [_PRINT_MARKDOWN, _silence("\n\n".join(part for part in ("\n".join(lines), loop, prints) if part))]
+    if prints:
+        sections.extend(['puts "=" * 80', prints])
+    parts = [_PRINT_MARKDOWN, _silence("\n\n".join(sections))]
     return {
         "code": "\n\n".join(parts),
         "note": note,
@@ -674,8 +676,9 @@ def _silence(body: str) -> str:
 def _flow_prints(root: Path, lines: list[str]) -> str:
     """Printer calls for the columns a flow enters or uses to choose a step.
 
-    Application always includes reference. A loaded model that no flow writes
-    or reads is left out, because the commented loop already names it.
+    Application always includes reference and income_period. The income page
+    stores income_period even though no branch reads it. A loaded model that
+    no flow writes or reads is left out of the selected-column prints.
     """
     from rag.flows import flow_columns
 
@@ -688,7 +691,11 @@ def _flow_prints(root: Path, lines: list[str]) -> str:
         variable, class_name = match.group(1), match.group(2)
         columns = list(fields.get(class_name, []))
         if class_name == "Application":
-            columns = ["reference", *[name for name in columns if name != "reference"]]
+            columns = ["reference", *[name for name in columns if name not in {"reference", "income_period"}]]
+            if "income" in columns:
+                columns.insert(columns.index("income") + 1, "income_period")
+            else:
+                columns.append("income_period")
         elif not columns:
             continue
         prints.append(f'print_text("{variable}", {variable}, %w[{" ".join(columns)}])')
@@ -728,12 +735,11 @@ def _rails_note(model: str, record_id: str, through: list[str]) -> str:
     parts = [
         f"Console code for {model} {record_id} and the models a foreign key links to it.",
         "find_by loads one row. where loads every row of a has_many.",
-        "The loop that prints every column is commented out.",
+        "A line of plus signs is printed, then every loaded model.",
+        "A line of equals signs follows, then print_text for the attributes a flow enters or uses to choose a step.",
+        "Application also includes reference and income_period. The income page stores income_period even though no branch reads it.",
         "ActiveRecord::Base.logger.silence hides the SQL log so it does not appear between the printed sections.",
-        "print_text is called for each loaded model with the attributes a flow enters or uses to choose a step.",
-        "Application also includes reference.",
         "Each printer prints every column unless a column list is passed, such as %w[id reference].",
-        "format_md_value keeps each value to 25 characters.",
         "A decimal such as 0.16e5 is written as 16,000.",
         "print_md_vertical, print_csv, and print_text_rows are commented out.",
         "print_text_rows writes a header and one spaced line per record.",

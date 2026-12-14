@@ -5469,7 +5469,7 @@ class ErdTest(unittest.TestCase):
             self.assertIn(f"# {printer}(name, data)\n", script["code"])
             self.assertIn(f"# {printer}(name, data, %w[id reference])\n", script["code"])
         self.assertNotIn("def print_record", script["code"])
-        self.assertIn("text.length > 25 ? text[0, 25] : text", script["code"])
+        self.assertNotIn("text.length > 25", script["code"])
         self.assertIn("defined?(BigDecimal) && val.is_a?(BigDecimal)", script["code"])
         self.assertIn('val.to_s("F")', script["code"])
         self.assertIn(r'whole.gsub(/\B(?=(?:\d{3})+\z)/, ",")', script["code"])
@@ -5482,26 +5482,30 @@ class ErdTest(unittest.TestCase):
         self.assertIn("ActiveRecord::Base.logger.silence do\n", script["code"])
         self.assertIn("hides the SQL log", script["note"])
         self.assertTrue(script["code"].endswith("\n".join([
-            "  # %i[",
-            "  #   application applicants evidences feedbacks office_jurisdictions office",
-            "  #   completed_by deleted_by user",
-            "  # ].each do |var_name|",
-            "  #   record = binding.local_variable_get(var_name)",
-            "  #   # To get md output to work, copy the text from the console into a text file,",
-            "  #   # then copy it again and paste it into a Jira comment so it formats automatically.",
-            "  #   # print_md_vertical(var_name, record)",
-            "  #   # print_csv(var_name, record)",
-            "  #   # print_text_rows(var_name, record)",
-            "  #   print_text(var_name, record)",
-            "  # end",
+            '  puts "+" * 80',
             "",
-            '  print_text("application", application, %w[reference])',
+            "  %i[",
+            "    application applicants evidences feedbacks office_jurisdictions office",
+            "    completed_by deleted_by user",
+            "  ].each do |var_name|",
+            "    record = binding.local_variable_get(var_name)",
+            "    # To get md output to work, copy the text from the console into a text file,",
+            "    # then copy it again and paste it into a Jira comment so it formats automatically.",
+            "    # print_md_vertical(var_name, record)",
+            "    # print_csv(var_name, record)",
+            "    # print_text_rows(var_name, record)",
+            "    print_text(var_name, record)",
+            "  end",
+            "",
+            '  puts "=" * 80',
+            "",
+            '  print_text("application", application, %w[reference income_period])',
             "end",
         ])))
-        self.assertNotIn("\n  print_text(var_name, record)\n", script["code"])
-        self.assertIn("The loop that prints every column is commented out", script["note"])
+        self.assertIn("    print_text(var_name, record)\n", script["code"])
+        self.assertIn("A line of plus signs is printed, then every loaded model", script["note"])
         self.assertIn("Application also includes reference", script["note"])
-        self.assertIn("format_md_value keeps each value to 25 characters", script["note"])
+        self.assertNotIn("25 characters", script["note"])
         self.assertIn("0.16e5 is written as 16,000", script["note"])
         self.assertIn("print_text_rows writes a header", script["note"])
         self.assertNotIn("= Jurisdiction.", script["code"])
@@ -5538,19 +5542,23 @@ class ErdTest(unittest.TestCase):
             script["code"],
         )
         self.assertTrue(script["code"].endswith("\n".join([
-            "  # %i[",
-            "  #   application evidence_check",
-            "  # ].each do |var_name|",
-            "  #   record = binding.local_variable_get(var_name)",
-            "  #   # To get md output to work, copy the text from the console into a text file,",
-            "  #   # then copy it again and paste it into a Jira comment so it formats automatically.",
-            "  #   # print_md_vertical(var_name, record)",
-            "  #   # print_csv(var_name, record)",
-            "  #   # print_text_rows(var_name, record)",
-            "  #   print_text(var_name, record)",
-            "  # end",
+            '  puts "+" * 80',
             "",
-            '  print_text("application", application, %w[reference])',
+            "  %i[",
+            "    application evidence_check",
+            "  ].each do |var_name|",
+            "    record = binding.local_variable_get(var_name)",
+            "    # To get md output to work, copy the text from the console into a text file,",
+            "    # then copy it again and paste it into a Jira comment so it formats automatically.",
+            "    # print_md_vertical(var_name, record)",
+            "    # print_csv(var_name, record)",
+            "    # print_text_rows(var_name, record)",
+            "    print_text(var_name, record)",
+            "  end",
+            "",
+            '  puts "=" * 80',
+            "",
+            '  print_text("application", application, %w[reference income_period])',
             "end",
         ])))
         self.assertNotIn('print_text("evidence_check"', script["code"])
@@ -5622,6 +5630,7 @@ class ErdTest(unittest.TestCase):
         applicant = _printed_columns(script["code"], "applicant")
         checks = _printed_columns(script["code"], "benefit_checks")
         self.assertEqual(application[0], "reference")
+        self.assertIn("income_period", application)
         self.assertIn("benefits", application)
         self.assertIn("outcome", application)
         self.assertIn("fee", detail)
