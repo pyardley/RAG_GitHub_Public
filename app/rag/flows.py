@@ -65,12 +65,45 @@ def charts_for(root: Path, start: str | None = None) -> list[dict]:
 _FIELD = re.compile(r"^([A-Z][A-Za-z0-9]*)\.([a-z_][A-Za-z0-9_]*)$")
 
 
+# Columns the remission calculation reads or writes. The chart does not list
+# them when a page stores the value under a label that is not the attribute name.
+_CALCULATION_COLUMNS = {
+    "Application": [
+        "income", "children", "children_age_band",
+        "income_min_threshold_exceeded", "income_max_threshold_exceeded",
+    ],
+    "Detail": ["fee"],
+    "Applicant": ["married"],
+    "Saving": ["amount", "over_66"],
+    "EvidenceCheck": ["income", "amount_to_pay", "outcome", "hmrc_income_used"],
+    "OnlineApplication": [
+        "income", "fee", "amount", "married", "over_66", "children_age_band",
+        "min_threshold_exceeded", "max_threshold_exceeded",
+    ],
+}
+
+
+def calculation_columns(root: Path) -> dict[str, list[str]]:
+    """Attributes the remission calculation reads or stores.
+
+    An empty result means this checkout has no band or income calculation.
+    """
+    calculators = (
+        root / "app" / "lib" / "band_base_calculation.rb",
+        root / "app" / "lib" / "income_calculation.rb",
+    )
+    if not any(path.is_file() for path in calculators):
+        return {}
+    return {model: list(columns) for model, columns in _CALCULATION_COLUMNS.items()}
+
+
 def flow_columns(root: Path) -> dict[str, list[str]]:
-    """Attributes a journey writes, or reads to choose a step, on every path of every chart.
+    """Attributes a journey writes, reads to choose a step, or uses in a calculation.
 
     The result is one list of column names per model. A column is kept when a
-    page stores it or a decision, an outcome, or a branch reads it. The order
-    is the order the charts first mention it.
+    page stores it, a decision, an outcome, or a branch reads it, or the
+    remission calculation uses it. The order is the order the charts first
+    mention it, with calculation columns after those.
     """
     found: dict[str, list[str]] = {}
 
@@ -117,6 +150,9 @@ def flow_columns(root: Path) -> dict[str, list[str]]:
                         add_field(field)
         for edge in chart.get("edges") or []:
             add_rule(edge.get("rule"))
+    for model, columns in calculation_columns(root).items():
+        for column in columns:
+            add(model, column)
     return found
 
 

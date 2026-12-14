@@ -5640,6 +5640,55 @@ class ErdTest(unittest.TestCase):
         self.assertIn("dwp_result", checks)
         self.assertIsNone(_printed_columns(script["code"], "office"))
 
+    def test_calculation_fields_are_printed_with_the_selected_columns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, "app/lib/band_base_calculation.rb", "class BandBaseCalculation\nend\n")
+            _write(root, "db/schema.rb", """
+              create_table "applications" do |t|
+                t.string "reference"
+                t.integer "income"
+              end
+              create_table "evidence_checks" do |t|
+                t.bigint "application_id"
+                t.boolean "correct"
+                t.integer "income"
+                t.decimal "amount_to_pay"
+              end
+              create_table "savings" do |t|
+                t.bigint "application_id"
+                t.decimal "amount"
+              end
+              create_table "details" do |t|
+                t.bigint "application_id"
+                t.decimal "fee"
+              end
+            """)
+            _write(root, "app/models/application.rb", """
+              class Application < ApplicationRecord
+                has_one :evidence_check
+                has_one :saving
+                has_one :detail
+              end
+            """)
+            _write(root, "app/models/evidence_check.rb", "class EvidenceCheck < ApplicationRecord\n  belongs_to :application\nend\n")
+            _write(root, "app/models/saving.rb", "class Saving < ApplicationRecord\n  belongs_to :application\nend\n")
+            _write(root, "app/models/detail.rb", "class Detail < ApplicationRecord\n  belongs_to :application\nend\n")
+            script = rails_console(root, "Application", "PA26-000723")
+        evidence = _printed_columns(script["code"], "evidence_check")
+        saving = _printed_columns(script["code"], "saving")
+        detail = _printed_columns(script["code"], "detail")
+        application = _printed_columns(script["code"], "application")
+        self.assertEqual(evidence, ["income", "amount_to_pay", "outcome", "hmrc_income_used"])
+        self.assertIn("income", evidence)
+        self.assertIn("amount_to_pay", evidence)
+        self.assertIn("outcome", evidence)
+        self.assertIn("hmrc_income_used", evidence)
+        self.assertIn("amount", saving)
+        self.assertIn("fee", detail)
+        self.assertIn("children", application)
+        self.assertIn("income_min_threshold_exceeded", application)
+
     def test_the_page_writes_the_rails_console(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

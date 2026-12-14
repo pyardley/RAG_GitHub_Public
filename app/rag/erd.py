@@ -736,7 +736,7 @@ def _rails_note(model: str, record_id: str, through: list[str]) -> str:
         f"Console code for {model} {record_id} and the models a foreign key links to it.",
         "find_by loads one row. where loads every row of a has_many.",
         "A line of plus signs is printed, then every loaded model.",
-        "A line of equals signs follows, then print_text for the attributes a flow enters or uses to choose a step.",
+        "A line of equals signs follows, then print_text for the attributes a flow enters or uses to choose a step, and the attributes a calculation reads or stores.",
         "Application also includes reference and income_period. The income page stores income_period even though no branch reads it.",
         "ActiveRecord::Base.logger.silence hides the SQL log so it does not appear between the printed sections.",
         "Each printer prints every column unless a column list is passed, such as %w[id reference].",
