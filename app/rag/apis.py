@@ -61,6 +61,7 @@ def supported_apis(root: Path, name: str | None = None) -> dict:
         apis,
         name,
         "APIs this application supports. A route counts when its path is under api or it is declared as JSON. HTML form steps are left out.",
+        _stored_calls(root),
     )
 
 
@@ -71,24 +72,433 @@ def used_apis(root: Path, name: str | None = None) -> dict:
         apis,
         name,
         "APIs this application calls. The request fields are the ones the code puts in the body, the query, or the form.",
+        _stored_calls(root),
     )
 
 
-def _finish(apis: list[dict], name: str | None, note: str) -> dict:
+def _finish(apis: list[dict], name: str | None, note: str, calls: list[dict] | None = None) -> dict:
     asked = " ".join((name or "").split())
     chosen = _match(apis, asked) if asked else list(apis)
+    stored = list(calls or [])
     message = ""
     if asked and not chosen:
-        message = f"No API named {asked}."
+        key = _compact(asked)
+        matched = [
+            call for call in stored
+            if key and (key in _compact(call["model"]) or key in _compact(call["table"]))
+        ]
+        if matched:
+            stored = matched
+        else:
+            message = f"No API named {asked}."
+            stored = []
     for item in chosen:
         item["summary"] = _summary(item.get("request") or [])
     return {
         "apis": chosen,
+        "calls": stored,
         "detail": bool(asked and chosen),
         "note": note,
         "message": message,
         "count": len(apis),
     }
+
+
+_REQUEST_KEYS = ("request_params", "request", "payload")
+_WRITE = re.compile(r"\b([A-Z]\w+)\.(?:create!|create|new)\(")
+_SKIP_CALLS = {
+    "blank", "compact", "compact_blank", "create", "dig", "each", "freeze", "map",
+    "new", "present", "record", "record_error", "render", "save", "strftime",
+    "to_date", "to_s", "update",
+}
+
+
+def _stored_calls(root: Path) -> list[dict]:
+    """Models that keep each API message, the JSON request fields, and the id that groups one check."""
+    schema = _schema_columns(root / "db" / "schema.rb")
+    files = _ruby_files(root / "app")
+    found: dict[str, dict] = {}
+    for item in files:
+        for method in item.methods.values():
+            for write in _log_writes(method, item.text):
+                table = _model_table(write["model"], files)
+                columns = schema.get(table) or {}
+                if columns.get(write["request_column"]) not in {"json", "jsonb"}:
+                    continue
+                groups = [name for name in columns if name.endswith("_id")]
+                named = _group_names(write["pairs"], set(groups))
+                fields = _request_fields(write["value"], method, files)
+                endpoint_column = _endpoint_column(write["pairs"], columns)
+                current = found.get(write["model"])
+                if current is None:
+                    found[write["model"]] = {
+                        "model": write["model"],
+                        "table": table,
+                        "request_column": write["request_column"],
+                        "endpoint_column": endpoint_column,
+                        "group": _chosen_group(named, groups),
+                        "groups": groups,
+                        "created_at": "created_at" in columns,
+                        "fields": fields,
+                        "file": item.path,
+                        "line": write["line"],
+                    }
+                    continue
+                current["fields"] = _dedupe_paths(current["fields"] + fields)
+                if not current["group"]:
+                    current["group"] = _chosen_group(named, groups)
+                if not current["endpoint_column"]:
+                    current["endpoint_column"] = endpoint_column
+    calls = list(found.values())
+    calls.sort(key=lambda call: call["model"])
+    return calls
+
+
+def _log_writes(method: _Method, text: str) -> list[dict]:
+    writes: list[dict] = []
+    for match in _WRITE.finditer(method.body):
+        opened = method.body.find("(", match.end() - 1)
+        if opened < 0:
+            continue
+        args = _balanced(method.body, opened)[1:-1]
+        pairs = _hash_pairs(args)
+        request = next(((key, value) for key, value in pairs if key in _REQUEST_KEYS), None)
+        if request is None:
+            continue
+        writes.append({
+            "model": match.group(1),
+            "request_column": request[0],
+            "value": request[1],
+            "pairs": pairs,
+            "line": _line_of(text, match.group(0), method.line),
+        })
+    return writes
+
+
+def _request_fields(expr: str, method: _Method, files: list[_File]) -> list[dict]:
+    found: list[dict] = []
+    seen: set[tuple[str, str, str, str]] = set()
+
+    def add(fields: list[dict], endpoint: str, prefix: tuple[str, ...] = ()) -> None:
+        for field in fields:
+            name = field.get("name") or ""
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+                continue
+            path = prefix + (name,)
+            children = field.get("children") or []
+            if children:
+                add(children, endpoint, path)
+                continue
+            found.append({"name": ".".join(path), "path": list(path), "endpoint": endpoint})
+
+    def walk(expression: str, owner: _Method, depth: int, endpoint: str = "") -> None:
+        expression = " ".join(expression.split())
+        if not expression or depth > 8:
+            return
+        key = (owner.path, owner.name, expression, endpoint)
+        if key in seen:
+            return
+        seen.add(key)
+
+        def take(fields: list[dict], prefix: tuple[str, ...] = ()) -> None:
+            add(fields, endpoint, prefix)
+
+        _add_hashes(expression, take)
+        if "{" not in expression and ":" in expression and "(" not in expression and ".create" not in expression and len(expression) < 240:
+            add(_parse_fields(expression), endpoint)
+        merged = expression.rfind(".merge(")
+        if merged >= 0:
+            inner = _balanced(expression, merged + len(".merge"))
+            walk(inner[1:-1], owner, depth + 1, endpoint)
+            walk(expression[:merged], owner, depth + 1, endpoint)
+            return
+        called = re.fullmatch(r"(.+)\.to_h", expression)
+        if called:
+            _walk_attribute(called.group(1), "to_h", owner, depth, endpoint)
+            return
+        attribute = re.fullmatch(r"(@?\w+)\.(\w+)", expression)
+        if attribute:
+            _walk_attribute(attribute.group(1), attribute.group(2), owner, depth, endpoint)
+            return
+        invocation = re.fullmatch(r"(\w+)(?:\((.*)\))?", expression)
+        if invocation and invocation.group(1) not in _SKIP_CALLS:
+            _walk_name(invocation.group(1), invocation.group(2), owner, depth, endpoint)
+            return
+        for name in re.findall(r"(?<![\w:.])([a-z_]\w*)\s*\(", expression):
+            if name in _SKIP_CALLS:
+                continue
+            target = _find_method(name, owner, files)
+            if target:
+                walk(target.body, target, depth + 1, endpoint)
+
+    def _walk_name(name: str, args: str | None, owner: _Method, depth: int, endpoint: str) -> None:
+        if args is not None:
+            target = _find_method(name, owner, files)
+            if target:
+                walk(target.body, target, depth + 1, endpoint)
+            return
+        if name in owner.params:
+            _walk_callers(owner, owner.params.index(name), depth, endpoint)
+            return
+        assigned = _assignments(name, owner)
+        if assigned:
+            for value in assigned:
+                walk(value, owner, depth + 1, endpoint)
+            return
+        payload = _block_payload(name, owner)
+        if payload:
+            walk(payload, owner, depth + 1, endpoint)
+            return
+        target = _find_method(name, owner, files)
+        if target:
+            walk(target.body, target, depth + 1, endpoint)
+
+    def _walk_callers(owner: _Method, index: int, depth: int, endpoint: str) -> None:
+        for caller, args in _caller_args(owner, files):
+            if index >= len(args):
+                continue
+            named = endpoint or _literal_endpoint(args, index)
+            walk(args[index], caller, depth + 1, named)
+
+    def _walk_attribute(receiver: str, attr: str, owner: _Method, depth: int, endpoint: str) -> None:
+        if attr == "request":
+            payload = _request_payload(receiver, owner, files)
+            if payload:
+                for source_owner, source in payload:
+                    walk(source, source_owner, depth + 1, endpoint)
+                return
+        class_name = _receiver_class(receiver, owner, files)
+        if not class_name:
+            return
+        target = _find_method(attr, owner, files, class_name)
+        if target:
+            walk(target.body, target, depth + 1, endpoint)
+
+    walk(expr, method, 0)
+    return _dedupe_paths(found)
+
+
+def _literal_endpoint(args: list[str], request_index: int) -> str:
+    """A quoted name passed beside the request, such as ``'match_citizen'``."""
+    for index, arg in enumerate(args):
+        if index == request_index:
+            continue
+        named = re.fullmatch(r"['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]", arg.strip())
+        if named:
+            return named.group(1)
+    return ""
+
+
+def _endpoint_column(pairs: list[tuple[str, str]], columns: dict[str, str]) -> str:
+    if columns.get("endpoint_name") in {"string", "text"} and any(key == "endpoint_name" for key, _value in pairs):
+        return "endpoint_name"
+    return ""
+
+
+def _add_hashes(expression: str, add) -> None:
+    index = 0
+    while index < len(expression):
+        if expression[index] != "{":
+            index += 1
+            continue
+        if expression[index:index + 2] == "{|" or (index and expression[index - 1] == "#"):
+            index += 1
+            continue
+        inner = _balanced(expression, index)
+        before = expression[:index]
+        index += len(inner)
+        if re.search(r"\.(?:create!?|new)\(\s*$", before):
+            continue
+        add(_parse_fields(inner[1:-1]))
+
+
+def _request_payload(receiver: str, owner: _Method, files: list[_File]) -> list[tuple[_Method, str]]:
+    """The hash passed into a wrapper whose ``.request`` is the stored payload."""
+    payload = _block_payload(receiver.lstrip("@"), owner)
+    if payload:
+        return [(owner, payload)]
+    bare = receiver.lstrip("@")
+    if bare not in owner.params:
+        return []
+    index = owner.params.index(bare)
+    found: list[tuple[_Method, str]] = []
+    for caller, args in _caller_args(owner, files):
+        if index >= len(args):
+            continue
+        argument = args[index].strip()
+        block = _block_payload(argument, caller)
+        if block:
+            found.append((caller, block))
+    return found
+
+
+def _block_payload(name: str, method: _Method) -> str:
+    for match in re.finditer(r"\.for\(\s*([^)]*?)\s*\)\.each(?:\s+do|\s*\{)\s*\|\s*([^|]+?)\s*\|", method.body, re.S):
+        names = [part.strip().lstrip("*") for part in match.group(2).split(",")]
+        if name in names:
+            return " ".join(match.group(1).split())
+    return ""
+
+
+def _assignments(name: str, method: _Method) -> list[str]:
+    return [match.group(1).strip() for match in re.finditer(rf"(?<![\w@.]){re.escape(name)}\s*=\s*([^\n]+)", method.body)]
+
+
+def _caller_args(method: _Method, files: list[_File]) -> list[tuple[_Method, list[str]]]:
+    found: list[tuple[_Method, list[str]]] = []
+    for item in files:
+        for caller in item.methods.values():
+            if caller.path == method.path and caller.name == method.name:
+                continue
+            for args in _call_arguments(caller.body, method.name):
+                found.append((caller, args))
+    return found
+
+
+def _find_method(name: str, owner: _Method, files: list[_File], class_name: str = "") -> _Method | None:
+    same: list[_Method] = []
+    other: list[_Method] = []
+    owner_dir = str(Path(owner.path).parent)
+    for item in files:
+        for method in item.methods.values():
+            if method.name != name:
+                continue
+            if class_name and method.class_name != class_name:
+                continue
+            if str(Path(method.path).parent) == owner_dir:
+                same.append(method)
+            else:
+                other.append(method)
+    if same:
+        return same[0]
+    return other[0] if other else None
+
+
+def _receiver_class(receiver: str, owner: _Method, files: list[_File]) -> str:
+    if re.fullmatch(r"[A-Z]\w*", receiver):
+        return receiver
+    if receiver.startswith("@"):
+        pattern = re.compile(rf"{re.escape(receiver)}\s*=\s*([A-Z]\w+)\.new\b")
+        for item in files:
+            match = pattern.search(item.text)
+            if match:
+                return match.group(1)
+        return ""
+    method = _find_method(receiver, owner, files)
+    if method is None:
+        return ""
+    match = re.search(r"\b([A-Z]\w+)\.new\b", method.body)
+    return match.group(1) if match else ""
+
+
+def _hash_pairs(source: str) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    index = 0
+    length = len(source)
+    while index < length:
+        index = _skip_field_gap(source, index)
+        if index >= length:
+            break
+        name, next_index = _field_name(source, index)
+        if not name:
+            index += 1
+            continue
+        index = _skip_spaces(source, next_index)
+        if index < length and source[index] == ":":
+            index += 1
+        elif source.startswith("=>", index):
+            index += 2
+        index = _skip_field_gap(source, index)
+        start = index
+        if index < length and source[index] in "{[(":
+            inner = _balanced(source, index)
+            index += len(inner)
+        else:
+            index = _skip_value(source, index)
+        pairs.append((name, source[start:index].strip()))
+    return pairs
+
+
+def _group_names(pairs: list[tuple[str, str]], columns: set[str]) -> list[str]:
+    names: list[str] = []
+    for key, _value in pairs:
+        if key.endswith("_id") and key in columns:
+            names.append(key)
+        elif f"{key}_id" in columns:
+            names.append(f"{key}_id")
+    return names
+
+
+def _chosen_group(named: list[str], columns: list[str]) -> str:
+    for name in named:
+        if name in columns:
+            return name
+    if len(columns) == 1:
+        return columns[0]
+    return ""
+
+
+def _dedupe_paths(fields: list[dict]) -> list[dict]:
+    found: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for field in fields:
+        key = (field.get("endpoint") or "", field["name"])
+        if key in seen:
+            continue
+        seen.add(key)
+        found.append(field)
+    found.sort(key=lambda field: (field.get("endpoint") or "", field["name"]))
+    return found
+
+
+def _schema_columns(path: Path) -> dict[str, dict[str, str]]:
+    tables: dict[str, dict[str, str]] = {}
+    current = ""
+    for line in _read(path).splitlines():
+        started = re.search(r'create_table\s+"(\w+)"', line)
+        if started:
+            current = started.group(1)
+            tables[current] = {}
+            continue
+        if current and re.match(r"\s*end\b", line):
+            current = ""
+            continue
+        if not current:
+            continue
+        column = re.search(r't\.(\w+)\s+"(\w+)"', line)
+        if column:
+            tables[current][column.group(2)] = column.group(1)
+    return tables
+
+
+def _model_table(model: str, files: list[_File]) -> str:
+    for item in files:
+        if re.search(rf"^class {re.escape(model)}\b", item.text, re.M):
+            declared = re.search(r"self\.table_name\s*=\s*['\"](\w+)['\"]", item.text)
+            if declared:
+                return declared.group(1)
+            break
+    return _pluralize(_underscore(model))
+
+
+def _underscore(name: str) -> str:
+    stepped = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", name)
+    return re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", stepped).lower()
+
+
+def _pluralize(word: str) -> str:
+    if word.endswith("s"):
+        return word
+    if word.endswith("y") and len(word) > 1 and word[-2] not in "aeiou":
+        return word[:-1] + "ies"
+    return word + "s"
+
+
+def _line_of(text: str, needle: str, fallback: int) -> int:
+    for number, line in enumerate(text.splitlines(), start=1):
+        if needle in line:
+            return number
+    return fallback
 
 
 def _match(apis: list[dict], asked: str) -> list[dict]:

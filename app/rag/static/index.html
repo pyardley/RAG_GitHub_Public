@@ -573,6 +573,15 @@
     .api-fields { margin: 0.2rem 0 0.15rem 1.1rem; padding: 0; }
     .api-links { display: flex; gap: 0.9rem; margin: 0.4rem 0 0; }
     .api-links a { color: var(--accent); text-underline-offset: 0.18em; }
+    .api-section { margin: 1.1rem 0 0; font-size: 1.05rem; }
+    .api-lookup { margin-top: 0.7rem; display: flex; flex-direction: column; gap: 0.4rem; }
+    .api-endpoint { border: 1px solid var(--line); border-radius: 8px; padding: 0.35rem 0.65rem 0.5rem; }
+    .api-endpoint summary { cursor: pointer; font-weight: 650; }
+    .api-endpoint[open] summary { margin-bottom: 0.35rem; }
+    .api-lookup-row { display: flex; gap: 0.55rem; align-items: center; }
+    .api-lookup-row label { display: flex; gap: 0.4rem; align-items: center; flex: 0 0 12rem; }
+    .api-lookup-row input[type="text"], .api-lookup select { width: auto; flex: 1; max-width: 24rem; padding: 0.35rem 0.55rem; }
+    .api-lookup .code { margin: 0.2rem 0 0; }
     .history-empty { margin: 0; padding: 1rem 0.9rem 1.1rem; color: #c5d0c8; }
     @keyframes h-arrive { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
     @keyframes h-enter { from { opacity: 0; transform: translateY(-0.35rem); } to { opacity: 1; transform: none; } }
@@ -799,7 +808,7 @@
         button: "Show",
         answer: false,
         k: false,
-        hint: "Leave this blank to list the APIs this application supports. A name such as submissions or /api/submissions shows that request and the payload. HTML form steps are left out."
+        hint: "Leave this blank to list the APIs this application supports. A name such as submissions or /api/submissions shows that request and the payload. HTML form steps are left out. Stored calls are listed as well. Choose one or more request fields, type the values, and the page writes a Rails console lookup for today's rows. The grouping column is the id that ties those messages together, and another column can be chosen."
       },
       used: {
         label: "API name",
@@ -807,7 +816,7 @@
         button: "Show",
         answer: false,
         k: false,
-        hint: "Leave this blank to list the APIs this application calls. A name such as benefit_checks or fees/lookup shows the request and the payload."
+        hint: "Leave this blank to list the APIs this application calls. A name such as benefit_checks or fees/lookup shows the request and the payload. Stored calls are listed as well. Choose one or more request fields, type the values, and the page writes a Rails console lookup for today's rows. The grouping column is the id that ties those messages together, and another column can be chosen."
       }
     };
     const prompts = { query: "", impact: "", search: "", flow: "", features: "", testing: "", history: "", erd: "", audit: "", rails: "", model: "", supported: "", used: "" };
@@ -1997,6 +2006,7 @@
       list.className = "api-list";
       for (const api of body.apis || []) list.append(apiCard(api, body.detail));
       output.append(list);
+      renderStoredCalls(body.calls || []);
     }
 
     function apiCard(api, detail) {
@@ -2065,6 +2075,207 @@
         list.append(item);
       }
       return list;
+    }
+
+    function renderStoredCalls(calls) {
+      if (!calls.length) return;
+      const heading = document.createElement("h2");
+      heading.className = "api-section";
+      heading.textContent = "Stored calls";
+      output.append(heading);
+      const intro = document.createElement("p");
+      intro.className = "scope";
+      intro.textContent = "Each message is one row. Request fields are grouped by the endpoint that sends them. Open a group, choose fields, and type the values. The grouping column is the id shared by the messages in one check. When the table records created_at, the lookup reads today's rows.";
+      output.append(intro);
+      const list = document.createElement("div");
+      list.className = "api-list";
+      for (const call of calls) list.append(storedCallCard(call));
+      output.append(list);
+    }
+
+    function storedCallCard(call) {
+      const card = document.createElement("div");
+      card.className = "api-card";
+      const head = document.createElement("p");
+      head.className = "api-head";
+      head.textContent = call.model || "";
+      card.append(head);
+      const meta = document.createElement("p");
+      meta.className = "api-meta";
+      const group = call.group ? ` Grouped by ${call.group}.` : "";
+      meta.textContent = `The request is stored in ${call.request_column}.${group}`;
+      card.append(meta);
+      if (call.url) {
+        const links = document.createElement("p");
+        links.className = "api-links";
+        links.append(apiAnchor(call.url, "Open the code"));
+        card.append(links);
+      }
+      const form = document.createElement("div");
+      form.className = "api-lookup";
+      const groups = fieldGroups(call.fields || []);
+      const named = groups.some((group) => group.endpoint);
+      if (!named) {
+        for (const field of call.fields || []) form.append(fieldRow(field));
+      } else {
+        for (const group of groups) {
+          const details = document.createElement("details");
+          details.className = "api-endpoint";
+          details.open = true;
+          const summary = document.createElement("summary");
+          summary.textContent = group.endpoint || "Other fields";
+          details.append(summary);
+          for (const field of group.fields) details.append(fieldRow(field));
+          form.append(details);
+        }
+      }
+      if (!(call.fields || []).length) {
+        const empty = document.createElement("p");
+        empty.className = "api-meta";
+        empty.textContent = "No request fields were read from the code that writes this call.";
+        form.append(empty);
+      }
+      const groupRow = document.createElement("div");
+      groupRow.className = "api-lookup-row";
+      const groupLabel = document.createElement("label");
+      groupLabel.textContent = "Group the messages by";
+      const select = document.createElement("select");
+      select.setAttribute("aria-label", "Group the messages by");
+      const none = document.createElement("option");
+      none.value = "";
+      none.textContent = "No grouping column";
+      select.append(none);
+      for (const name of call.groups || []) {
+        const option = document.createElement("option");
+        option.value = name;
+        option.textContent = name;
+        if (name === call.group) option.selected = true;
+        select.append(option);
+      }
+      if (!call.group) none.selected = true;
+      groupRow.append(groupLabel, select);
+      form.append(groupRow);
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = "Write the console code";
+      const frame = document.createElement("div");
+      frame.className = "erd-sql";
+      frame.hidden = true;
+      const pre = document.createElement("pre");
+      pre.className = "code";
+      const copy = document.createElement("button");
+      copy.type = "button";
+      copy.textContent = "Copy";
+      copy.addEventListener("click", () => copyErdSql(pre.textContent, copy, mode));
+      frame.append(pre, copy);
+      button.addEventListener("click", () => {
+        const picks = [];
+        for (const row of form.querySelectorAll(".api-lookup-row[data-field]")) {
+          const box = row.querySelector('input[type="checkbox"]');
+          const input = row.querySelector('input[type="text"]');
+          if (box.checked) picks.push({ path: row.dataset.field, value: input.value, endpoint: row.dataset.endpoint || "" });
+        }
+        pre.textContent = storedCallScript(call, picks, select.value);
+        frame.hidden = false;
+      });
+      form.append(button, frame);
+      card.append(form);
+      return card;
+    }
+
+    function storedCallScript(call, picks, group) {
+      if (!ident(call.model) || !ident(call.request_column)) return "This call cannot be written as a console lookup.";
+      const chosen = picks.filter((pick) => fieldPath(pick.path) && String(pick.value || "").trim());
+      if (!chosen.length) return "Choose a request field and type a value.";
+      const column = call.request_column;
+      const clauses = chosen.map((pick) => `${jsonExpr(column, pick.path)} = ?`);
+      const lines = ["filter = [", `  "${clauses.join(" AND ")}",`];
+      chosen.forEach((pick, index) => {
+        const comma = index === chosen.length - 1 ? "" : ",";
+        lines.push(`  ${rubyString(pick.value.trim())}${comma}`);
+      });
+      lines.push("]", "");
+      const endpoints = [...new Set(chosen.map((pick) => pick.endpoint).filter((name) => ident(name)))];
+      const endpoint = endpoints.length === 1 && ident(call.endpoint_column)
+        ? `\n  .where(${call.endpoint_column}: ${rubyString(endpoints[0])})`
+        : "";
+      const today = call.created_at ? "\n  .where(created_at: Time.zone.now.all_day)" : "";
+      const latest = call.created_at ? "created_at: :desc, id: :desc" : "id: :desc";
+      const model = call.model;
+      if (!group) {
+        lines.push(
+          `calls = ${model}`,
+          "  .where(*filter)" + endpoint + today,
+          `  .order(${latest})`
+        );
+        return lines.join("\n");
+      }
+      if (!ident(group)) return "Choose a grouping column.";
+      const last = `last_${group}`;
+      lines.push(
+        `${last} = ${model}`,
+        "  .where(*filter)" + endpoint + today,
+        `  .where.not(${group}: nil)`,
+        `  .order(${latest})`,
+        "  .limit(1)",
+        `  .pick(:${group})`,
+        "",
+        `calls = ${last} ? ${model}.where(${group}: ${last}).order(${call.created_at ? ":created_at, :id" : ":id"}) : ${model}.none`
+      );
+      return lines.join("\n");
+    }
+
+    function fieldGroups(fields) {
+      const groups = [];
+      const index = new Map();
+      for (const field of fields) {
+        const name = field.endpoint || "";
+        if (!index.has(name)) {
+          const group = { endpoint: name, fields: [] };
+          index.set(name, group);
+          groups.push(group);
+        }
+        index.get(name).fields.push(field);
+      }
+      return groups;
+    }
+
+    function fieldRow(field) {
+      const row = document.createElement("div");
+      row.className = "api-lookup-row";
+      row.dataset.field = field.name;
+      row.dataset.endpoint = field.endpoint || "";
+      const label = document.createElement("label");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      label.append(box, document.createTextNode(field.name));
+      const value = document.createElement("input");
+      value.type = "text";
+      value.autocomplete = "off";
+      value.setAttribute("aria-label", `Value for ${field.name}`);
+      value.placeholder = "Value";
+      row.append(label, value);
+      return row;
+    }
+
+    function jsonExpr(column, path) {
+      const parts = path.split(".");
+      const last = parts.pop();
+      let expr = column;
+      for (const part of parts) expr += ` -> '${part}'`;
+      return `${expr} ->> '${last}'`;
+    }
+
+    function fieldPath(path) {
+      return /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(path || "");
+    }
+
+    function ident(value) {
+      return /^[A-Za-z_][A-Za-z0-9_]*$/.test(value || "");
+    }
+
+    function rubyString(value) {
+      return `"${String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
     }
 
     let erdTables = [];

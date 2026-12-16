@@ -2331,6 +2331,11 @@ class WebTest(unittest.TestCase):
             self.assertIn("function renderApis", page)
             self.assertIn("Leave this blank to list the APIs this application supports.", page)
             self.assertIn("Leave this blank to list the APIs this application calls.", page)
+            self.assertIn("The grouping column is the id that ties those messages together, and another column can be chosen.", page)
+            self.assertIn("function renderStoredCalls", page)
+            self.assertIn("Write the console code", page)
+            self.assertIn('copy.addEventListener("click", () => copyErdSql(pre.textContent, copy, mode));', page)
+            self.assertIn('details.className = "api-endpoint"', page)
             self.assertIn("Reading the APIs…", page)
             self.assertIn('placeholder: "submissions"', page)
             self.assertIn('placeholder: "benefit_checks"', page)
@@ -5998,8 +6003,115 @@ class ApiTest(unittest.TestCase):
             _write_api_checkout(root)
             missing = supported_apis(root, "not-an-api")
         self.assertEqual(missing["apis"], [])
+        self.assertEqual(missing["calls"], [])
         self.assertIn("No API named not-an-api.", missing["message"])
         self.assertFalse(missing["detail"])
+
+    def test_a_stored_call_names_the_request_fields_and_the_grouping_column(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, "db/schema.rb", """
+              ActiveRecord::Schema.define do
+                create_table "dwp_api_calls" do |t|
+                  t.bigint "benefit_check_id", null: false
+                  t.string "endpoint_name"
+                  t.jsonb "request_params"
+                  t.datetime "created_at", null: false
+                end
+                create_table "other_api_calls" do |t|
+                  t.bigint "application_id"
+                  t.bigint "user_id"
+                  t.jsonb "request_params"
+                end
+              end
+            """)
+            _write(root, "app/services/dwp_api_call_recorder.rb", """
+              class DwpApiCallRecorder
+                def record(endpoint_name, request_params, response_data)
+                  DwpApiCall.create(benefit_check: check, endpoint_name: endpoint_name, request_params: request_params)
+                end
+              end
+            """)
+            _write(root, "app/services/dwp_api_client.rb", """
+              class DwpApiClient
+                def match_applicant(params)
+                  match_any_way(transformed_params(params))
+                end
+
+                def match_any_way(request)
+                  NameVariants.for(request).each do |variant|
+                    match(variant)
+                  end
+                end
+
+                def match(variant)
+                  request = variant.request
+                  call_dwp('match_citizen', request.merge(name_variant: variant.label))
+                end
+
+                def call_dwp(endpoint_name, request)
+                  @calls.record(endpoint_name, request, nil)
+                end
+
+                def fetch_citizen
+                  call_dwp('citizen', { guid: @guid })
+                end
+
+                def verify
+                  @calls.record('verify_citizen', { ni_number: @ni })
+                end
+
+                def transformed_params(params)
+                  { first_name: params[:first_name], last_name: params[:last_name] }
+                end
+              end
+            """)
+            _write(root, "app/services/other_api_recorder.rb", """
+              class OtherApiRecorder
+                def record(request_params)
+                  OtherApiCall.create(request_params: request_params)
+                end
+              end
+            """)
+            _write(root, "app/services/other_api_client.rb", """
+              class OtherApiClient
+                def send_it
+                  @calls.record({ office: 'x', date_range: { from: 'a', to: 'b' } })
+                end
+              end
+            """)
+            listed = supported_apis(root)
+            named = supported_apis(root, "DwpApiCall")
+            missing = supported_apis(root, "not-a-call")
+        by_model = {call["model"]: call for call in listed["calls"]}
+        dwp = by_model["DwpApiCall"]
+        self.assertEqual(dwp["request_column"], "request_params")
+        self.assertEqual(dwp["group"], "benefit_check_id")
+        self.assertEqual(dwp["groups"], ["benefit_check_id"])
+        self.assertTrue(dwp["created_at"])
+        self.assertEqual(dwp["endpoint_column"], "endpoint_name")
+        self.assertEqual(
+            [(field["endpoint"], field["name"]) for field in dwp["fields"]],
+            [
+                ("citizen", "guid"),
+                ("match_citizen", "first_name"),
+                ("match_citizen", "last_name"),
+                ("match_citizen", "name_variant"),
+                ("verify_citizen", "ni_number"),
+            ],
+        )
+        other = by_model["OtherApiCall"]
+        self.assertEqual(other["group"], "")
+        self.assertEqual(other["groups"], ["application_id", "user_id"])
+        self.assertFalse(other["created_at"])
+        self.assertEqual(
+            [field["name"] for field in other["fields"]],
+            ["date_range.from", "date_range.to", "office"],
+        )
+        self.assertEqual([call["model"] for call in named["calls"]], ["DwpApiCall"])
+        self.assertEqual(named["message"], "")
+        self.assertEqual(missing["calls"], [])
+        self.assertIn("No API named not-a-call.", missing["message"])
 
     def test_the_page_asks_for_one_repository(self):
         with tempfile.TemporaryDirectory() as tmp:

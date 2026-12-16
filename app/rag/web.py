@@ -1131,6 +1131,12 @@ def _attach_api_urls(catalogue: dict, repo: str, commit_sha: str) -> None:
             )
             if url:
                 api["route_url"] = url
+    for call in catalogue.get("calls") or []:
+        if not isinstance(call, dict) or not call.get("file"):
+            continue
+        url = github_blob_url(repo, commit_sha, str(call["file"]), int(call.get("line") or 1), int(call.get("line") or 1))
+        if url:
+            call["url"] = url
 
 
 def _optional_name(body: dict) -> str:
