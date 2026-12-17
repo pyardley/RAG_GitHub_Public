@@ -36,70 +36,72 @@ What is stored are the application facts that choice reads:
 
 ## Which template a reference would show
 
-Define this in a Rails console, then call `letter_template("PA26-000002")`. It returns the I18n key that page would render, or an array of keys for the evidence-request letter. `nil` means that page shows the next-steps text and no letter. The result follows the application as it is now.
+Define this in a Rails console, then call `letter_template("PA26-000002")`. It returns the I18n key that page would render, or an array of keys for the evidence-request letter. `nil` means that page shows the next-steps text and no letter. The result follows the application as it is now. `ActiveRecord::Base.logger.silence` hides the SQL log, so the console prints the key.
 
 ```ruby
 def letter_template(reference)
-  application = Application.find_by!(reference: reference)
-  confirm = Views::Confirmation::Result.new(application)
-  helpers = ApplicationController.helpers
-  prefix = "new_letters.new_letters.processed_application"
+  ActiveRecord::Base.logger.silence do
+    application = Application.find_by!(reference: reference)
+    confirm = Views::Confirmation::Result.new(application)
+    helpers = ApplicationController.helpers
+    prefix = "new_letters.new_letters.processed_application"
 
-  if application.waiting_for_evidence?
-    sections = %w[wages bank_statements child_maintenance benefits_and_credits rental goods_selling]
-    parts = ["#{prefix}.header_html"]
-    if application.income_kind.blank?
-      parts += sections.map { |name| "#{prefix}.#{name}_html" }
-    else
-      parts << "#{prefix}.wages_html" if helpers.display_evidence_section?(application, "wages")
-      parts << "#{prefix}.bank_statements_html"
-      %w[child_maintenance benefits_and_credits rental goods_selling].each do |name|
-        parts << "#{prefix}.#{name}_html" if helpers.display_evidence_section?(application, name)
+    if application.waiting_for_evidence?
+      sections = %w[wages bank_statements child_maintenance benefits_and_credits rental goods_selling]
+      parts = ["#{prefix}.header_html"]
+      if application.income_kind.blank?
+        parts += sections.map { |name| "#{prefix}.#{name}_html" }
+      else
+        parts << "#{prefix}.wages_html" if helpers.display_evidence_section?(application, "wages")
+        parts << "#{prefix}.bank_statements_html"
+        %w[child_maintenance benefits_and_credits rental goods_selling].each do |name|
+          parts << "#{prefix}.#{name}_html" if helpers.display_evidence_section?(application, name)
+        end
       end
-    end
-    return parts + %W[#{prefix}.other_income_header_html #{prefix}.prisoner_income_html #{prefix}.footer_html]
-  end
-
-  return nil if confirm.decision_overridden?
-
-  if helpers.display_evidence_failed_letter?(application)
-    return confirm.represented? ? "new_letters.evidence.evidence_incorrect_html" : "new_letters.evidence.evidence_incorrect_non_rep_html"
-  end
-
-  if helpers.display_benefit_failed_letter?(application) && application.detail.refund?
-    return confirm.represented? ? "new_letters.reject.dwp_reject_no_benefits_refund_representation_html" : "new_letters.reject.dwp_reject_no_benefits_refund_html"
-  end
-
-  if application.detail.refund?
-    if confirm.outcome == "full"
-      return confirm.represented? ? "new_letters.refund.full_representative_html" : "new_letters.refund.full_html"
-    end
-    return "new_letters.refund.part_representation_html" if confirm.outcome == "part" && confirm.represented?
-    return "new_letters.refund.part_html" if confirm.outcome == "part"
-
-    return confirm.represented? ? "new_letters.refund.not_eligible_html" : "new_letters.refund.not_eligible_non_rep_html"
-  end
-
-  if application.waiting_for_part_payment?
-    if helpers.show_ucd_changes?(application.detail.calculation_scheme)
-      return confirm.represented? ? "new_letters.part-payment.send_part_payment_html" : "new_letters.part-payment.send_part_payment_non_rep_html"
+      return parts + %W[#{prefix}.other_income_header_html #{prefix}.prisoner_income_html #{prefix}.footer_html]
     end
 
-    return "letters.part-payment.send_part_payment_html"
+    return nil if confirm.decision_overridden?
+
+    if helpers.display_evidence_failed_letter?(application)
+      return confirm.represented? ? "new_letters.evidence.evidence_incorrect_html" : "new_letters.evidence.evidence_incorrect_non_rep_html"
+    end
+
+    if helpers.display_benefit_failed_letter?(application) && application.detail.refund?
+      return confirm.represented? ? "new_letters.reject.dwp_reject_no_benefits_refund_representation_html" : "new_letters.reject.dwp_reject_no_benefits_refund_html"
+    end
+
+    if application.detail.refund?
+      if confirm.outcome == "full"
+        return confirm.represented? ? "new_letters.refund.full_representative_html" : "new_letters.refund.full_html"
+      end
+      return "new_letters.refund.part_representation_html" if confirm.outcome == "part" && confirm.represented?
+      return "new_letters.refund.part_html" if confirm.outcome == "part"
+
+      return confirm.represented? ? "new_letters.refund.not_eligible_html" : "new_letters.refund.not_eligible_non_rep_html"
+    end
+
+    if application.waiting_for_part_payment?
+      if helpers.show_ucd_changes?(application.detail.calculation_scheme)
+        return confirm.represented? ? "new_letters.part-payment.send_part_payment_html" : "new_letters.part-payment.send_part_payment_non_rep_html"
+      end
+
+      return "letters.part-payment.send_part_payment_html"
+    end
+
+    return nil if %w[full part].include?(confirm.outcome)
+
+    if helpers.display_savings_failed_letter?(application)
+      return confirm.represented? ? "new_letters.reject.reject_over_savings_html" : "new_letters.reject.reject_over_savings_non_rep_html"
+    end
+
+    return helpers.income_failed_letter_key(application) if helpers.display_income_failed_letter?(application)
+
+    if helpers.display_benefit_failed_letter?(application)
+      return confirm.represented? ? "new_letters.reject.dwp_reject_no_benefits_representation_html" : "new_letters.reject.dwp_reject_no_benefits_html"
+    end
+
+    nil
   end
-
-  return nil if %w[full part].include?(confirm.outcome)
-
-  if helpers.display_savings_failed_letter?(application)
-    return confirm.represented? ? "new_letters.reject.reject_over_savings_html" : "new_letters.reject.reject_over_savings_non_rep_html"
-  end
-
-  return helpers.income_failed_letter_key(application) if helpers.display_income_failed_letter?(application)
-
-  if helpers.display_benefit_failed_letter?(application)
-    return confirm.represented? ? "new_letters.reject.dwp_reject_no_benefits_representation_html" : "new_letters.reject.dwp_reject_no_benefits_html"
-  end
-
-  nil
 end
 ```
